@@ -62,7 +62,7 @@ export interface RiderOutfit {
   hood: string;
   sleeve: string;
   sleeveBack: string;
-  stripe: string; // 'auto' -> matches scooter accent color
+  stripe: string; // Фиксированный цвет полос и акцентов одежды (не меняется от самоката)
   cuff: string;
   // Pants
   pants: string;
@@ -104,7 +104,7 @@ export const OUTFITS: RiderOutfit[] = [
     hood: '#13171e',
     sleeve: '#1e242e',
     sleeveBack: '#13171e',
-    stripe: 'auto',
+    stripe: '#ff6a1a',
     cuff: '#0e1116',
     pants: '#252b35',
     pantsBack: '#181c23',
@@ -112,7 +112,7 @@ export const OUTFITS: RiderOutfit[] = [
     kneePad: '#13171e',
     shoeUpper: '#14181f',
     shoeSole: '#f1f5f9',
-    shoeAccent: 'auto',
+    shoeAccent: '#ff6a1a',
     glove: '#11141a',
     gloveKnuckle: '#94a3b8',
   },
@@ -774,7 +774,7 @@ export const OUTFITS: RiderOutfit[] = [
     id: 'nike_af1_street',
     name: 'Nike Air Force',
     subtitle: 'Оверсайз · белые кроссовки Найк',
-    price: 0,
+    price: 3500,
     garmentStyle: 'hoodie',
     pantsStyle: 'cargo',
     shoeStyle: 'hightop',
@@ -1567,7 +1567,7 @@ function drawTorsoGarment(
     }
 
     // Center zipper + brand chest badge
-    ctx.fillStyle = outfit.stripe === 'auto' ? stripeColor : outfit.stripe;
+    ctx.fillStyle = stripeColor;
     roundedRectPath(ctx, 4.5 * u, 5 * u, 6.2 * u, 5.2 * u, 1.5 * u);
     ctx.fill();
 
@@ -2076,8 +2076,9 @@ export function drawStyledRider(
   scooterAccent: string,
   helmet: MotocrossHelmet
 ) {
-  const stripeColor = outfit.stripe === 'auto' ? scooterAccent : outfit.stripe;
-  const shoeAccent = outfit.shoeAccent === 'auto' ? scooterAccent : outfit.shoeAccent;
+  void scooterAccent;
+  const stripeColor = outfit.stripe === 'auto' ? '#ff6a1a' : outfit.stripe;
+  const shoeAccent = outfit.shoeAccent === 'auto' ? '#ff6a1a' : outfit.shoeAccent;
   const flatFeet = pose.flatFeet ?? true;
 
   ctx.save();

@@ -1,4 +1,4 @@
-export type MapId = 'city' | 'highway' | 'industrial';
+export type MapId = 'city' | 'winter' | 'highway' | 'industrial';
 export type TimeOfDay = 'day' | 'night';
 export type WeatherId = 'clear' | 'rain' | 'fog' | 'snow';
 
@@ -16,6 +16,7 @@ export interface WeatherSpec {
 
 export const MAPS: MapSpec[] = [
   { id: 'city', name: 'Город', subtitle: 'Проспект' },
+  { id: 'winter', name: 'Зима', subtitle: 'Зимний город' },
   { id: 'highway', name: 'Набережная', subtitle: 'Мост и шоссе' },
   { id: 'industrial', name: 'Промзона', subtitle: 'Стант-спот' },
 ];
@@ -34,7 +35,7 @@ const WEATHER_STORAGE_KEY = 'bs_weather_v1';
 export function loadMapId(): MapId {
   try {
     const raw = localStorage.getItem(MAP_STORAGE_KEY);
-    if (raw === 'city' || raw === 'highway' || raw === 'industrial') return raw;
+    if (raw === 'city' || raw === 'winter' || raw === 'highway' || raw === 'industrial') return raw;
   } catch {
     // Ignore storage read errors
   }

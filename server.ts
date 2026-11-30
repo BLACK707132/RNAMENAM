@@ -15,13 +15,26 @@ interface AccountSave {
   outfits: string[];
   curO: string;
   vip?: boolean;
-  paints?: Record<string, { primary?: string; secondary?: string }>;
+  blackoff?: number;
+  paints?: Record<
+    string,
+    {
+      primary?: string;
+      secondary?: string;
+      swingarm?: string;
+      deck?: string;
+      stem?: string;
+      bars?: string;
+    }
+  >;
   lights?: string[];
   curLight?: string;
   underglows?: string[];
   curUnderglow?: string;
   akbs?: string[];
   curAkb?: string;
+  scooterAkbs?: Record<string, { owned?: string[]; cur?: string }>;
+  scooterVescs?: Record<string, { owned?: string[]; cur?: string }>;
   motors?: string[];
   flipped?: string[];
 }
@@ -30,17 +43,64 @@ interface StoredAccount {
   id: string;
   username: string;
   usernameLower: string;
+  accountNumber?: number;
   passwordHash: string;
   salt: string;
   save: AccountSave;
   pendingCoinsSync?: number;
+  pendingBlackoffSync?: number;
   pendingFullReset?: boolean;
+  pendingTradeSync?: boolean;
+  lastSyncAt?: number;
+  lastClientId?: string;
+  cheatFlags?: number;
+  lastCheatReason?: string;
+  lastCheatAt?: number;
   kickedAt?: number;
   kickUntil?: number;
   kickReason?: string;
   kickedBy?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+interface DonateOrderItem {
+  id: string;
+  userId: string;
+  username: string;
+  packId: string;
+  title: string;
+  kind: 'blackoff' | 'vip' | 'coins';
+  amount: number;
+  priceUsd: number;
+  priceStars: number;
+  payMethod: 'usd' | 'stars';
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt?: number;
+  resolvedBy?: string;
+}
+
+interface BannedClientEntry {
+  clientId: string;
+  until: number;
+  reason: string;
+  by: string;
+}
+
+interface TradeOffer {
+  id: string;
+  fromUserId: string;
+  fromUsername: string;
+  toUserId: string;
+  toUsername: string;
+  giveScooters: string[];
+  giveCoins: number;
+  wantScooters: string[];
+  wantCoins: number;
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  createdAt: number;
+  resolvedAt?: number;
 }
 
 interface AdminLoginLog {
@@ -93,6 +153,24 @@ interface RedeemedCheckEntry {
   claimedAt: number;
 }
 
+interface ServerEventItem {
+  id: string;
+  title: string;
+  tag: string;
+  description: string;
+  author: string;
+  createdAt: number;
+}
+
+interface ServerDiscountItem {
+  id: string;
+  target: string; // 'all' or scooterId
+  percent: number;
+  label: string;
+  createdBy: string;
+  createdAt: number;
+}
+
 interface DatabaseSchema {
   secret: string;
   accounts: StoredAccount[];
@@ -100,6 +178,12 @@ interface DatabaseSchema {
   promos: StoredCustomPromo[];
   bugTickets: StoredBugTicket[];
   redeemedChecks: Record<string, RedeemedCheckEntry>;
+  trades: TradeOffer[];
+  events: ServerEventItem[];
+  discounts: ServerDiscountItem[];
+  donateOrders: DonateOrderItem[];
+  bannedClientIds: BannedClientEntry[];
+  nextAccountNumber: number;
   totalVisits: number;
   visitedClientIds: string[];
 }
@@ -307,6 +391,15 @@ function ensureDb(): DatabaseSchema {
           promos: Array.isArray(parsed.promos) ? parsed.promos : [],
           bugTickets: Array.isArray(parsed.bugTickets) ? parsed.bugTickets : [],
           redeemedChecks,
+          trades: Array.isArray(parsed.trades) ? parsed.trades : [],
+          events: Array.isArray(parsed.events) ? parsed.events : [],
+          discounts: Array.isArray(parsed.discounts) ? parsed.discounts : [],
+          donateOrders: Array.isArray(parsed.donateOrders) ? parsed.donateOrders : [],
+          bannedClientIds: Array.isArray(parsed.bannedClientIds) ? parsed.bannedClientIds : [],
+          nextAccountNumber:
+            typeof parsed.nextAccountNumber === 'number' && parsed.nextAccountNumber >= 1
+              ? Math.floor(parsed.nextAccountNumber)
+              : 1,
           totalVisits,
           visitedClientIds,
         };
@@ -322,6 +415,12 @@ function ensureDb(): DatabaseSchema {
     promos: [],
     bugTickets: [],
     redeemedChecks: {},
+    trades: [],
+    events: [],
+    discounts: [],
+    donateOrders: [],
+    bannedClientIds: [],
+    nextAccountNumber: 1,
     totalVisits: 1,
     visitedClientIds: [],
   };
@@ -344,10 +443,123 @@ function saveDb(db: DatabaseSchema) {
 
 const db = ensureDb();
 
-function registerVisitor(visitorKey: string): boolean {
+function reconcileDbVisitors() {
+  let changed = false;
+  const seen = new Set(db.visitedClientIds);
+  for (const acc of db.accounts) {
+    const uk = `u:${acc.id}`;
+    if (!seen.has(uk)) {
+      seen.add(uk);
+      db.visitedClientIds.push(uk);
+      changed = true;
+    }
+  }
+  if (db.visitedClientIds.length > 50000) {
+    db.visitedClientIds = db.visitedClientIds.slice(-50000);
+    changed = true;
+  }
+  const minTotal = Math.max(1, db.totalVisits, db.accounts.length, db.visitedClientIds.length);
+  if (db.totalVisits !== minTotal) {
+    db.totalVisits = minTotal;
+    changed = true;
+  }
+  if (changed) {
+    saveDb(db);
+  }
+}
+
+function ensureDefaultAccounts() {
+  const defaultUsername = 'romanon3d';
+  const lower = defaultUsername.toLowerCase();
+  if (db.accounts.some((a) => a.usernameLower === lower)) return;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const now = Date.now();
+  const account: StoredAccount = {
+    id: crypto.randomBytes(12).toString('hex'),
+    username: defaultUsername,
+    usernameLower: lower,
+    passwordHash: hashPassword('romanon', salt),
+    salt,
+    save: getFreshSave(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.accounts.push(account);
+  if (!db.visitedClientIds.includes(`u:${account.id}`)) {
+    db.visitedClientIds.push(`u:${account.id}`);
+  }
+  db.totalVisits = Math.max(db.totalVisits, db.accounts.length, db.visitedClientIds.length);
+  saveDb(db);
+}
+
+function isCreatorUsername(lower: string): boolean {
+  return lower === 'black' || lower === 'blackda4k';
+}
+
+function reconcileDbAccounts() {
+  let changed = false;
+  const usedNums = new Set<number>();
+  const ordered = [...db.accounts].sort((a, b) => a.createdAt - b.createdAt);
+  let maxPositive = 0;
+
+  for (const acc of ordered) {
+    if (isCreatorUsername(acc.usernameLower)) {
+      if (acc.accountNumber !== 0) {
+        acc.accountNumber = 0;
+        changed = true;
+      }
+      continue;
+    }
+    if (typeof acc.accountNumber === 'number' && acc.accountNumber >= 1 && !usedNums.has(acc.accountNumber)) {
+      usedNums.add(acc.accountNumber);
+      if (acc.accountNumber > maxPositive) maxPositive = acc.accountNumber;
+    }
+  }
+
+  let cursor = 1;
+  for (const acc of ordered) {
+    if (isCreatorUsername(acc.usernameLower)) continue;
+    if (typeof acc.accountNumber !== 'number' || acc.accountNumber < 1) {
+      while (usedNums.has(cursor)) cursor++;
+      acc.accountNumber = cursor;
+      usedNums.add(cursor);
+      if (cursor > maxPositive) maxPositive = cursor;
+      changed = true;
+    }
+  }
+
+  const desiredNext = Math.max(1, maxPositive + 1, db.nextAccountNumber || 1);
+  if (db.nextAccountNumber !== desiredNext) {
+    db.nextAccountNumber = desiredNext;
+    changed = true;
+  }
+
+  if (changed) {
+    saveDb(db);
+  }
+}
+
+ensureDefaultAccounts();
+reconcileDbAccounts();
+reconcileDbVisitors();
+
+function registerVisitor(visitorKey: string, clientId?: string): boolean {
   const clean = visitorKey.trim().slice(0, 80);
   if (!clean) return false;
   if (db.visitedClientIds.includes(clean)) return false;
+
+  // When a guest client logs in or registers, upgrade their guest key in place so they are not counted twice.
+  const cleanClient = typeof clientId === 'string' ? clientId.trim().slice(0, 64) : '';
+  if (clean.startsWith('u:') && cleanClient) {
+    const guestIdx = db.visitedClientIds.indexOf(`c:${cleanClient}`);
+    if (guestIdx !== -1) {
+      db.visitedClientIds[guestIdx] = clean;
+      db.totalVisits = Math.max(1, db.totalVisits, db.accounts.length, db.visitedClientIds.length);
+      saveDb(db);
+      return false;
+    }
+  }
+
   db.visitedClientIds.push(clean);
   if (db.visitedClientIds.length > 50000) {
     db.visitedClientIds = db.visitedClientIds.slice(-50000);
@@ -490,6 +702,82 @@ function isBlackOwner(session: AdminSessionPayload | null): boolean {
   return Boolean(session && session.staffId === 'black' && session.role === 'owner');
 }
 
+const RATE_LIMIT_MAP = new Map<string, number[]>();
+
+function getReqIp(req: express.Request): string {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.ip || 'unknown';
+}
+
+function checkRateLimit(bucketKey: string, maxHits: number, windowMs: number): boolean {
+  const now = Date.now();
+  const prev = RATE_LIMIT_MAP.get(bucketKey) || [];
+  const fresh = prev.filter((ts) => now - ts < windowMs);
+  if (fresh.length >= maxHits) {
+    RATE_LIMIT_MAP.set(bucketKey, fresh);
+    return false;
+  }
+  fresh.push(now);
+  RATE_LIMIT_MAP.set(bucketKey, fresh);
+  if (RATE_LIMIT_MAP.size > 5000) {
+    for (const [k, list] of RATE_LIMIT_MAP.entries()) {
+      if (list.length === 0 || now - list[list.length - 1] > 600_000) {
+        RATE_LIMIT_MAP.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+function getClientIdFromReq(req: express.Request): string {
+  const raw =
+    typeof req.body?.clientId === 'string'
+      ? req.body.clientId
+      : typeof req.headers['x-client-id'] === 'string'
+        ? req.headers['x-client-id']
+        : '';
+  return raw.trim().slice(0, 64);
+}
+
+function findActiveClientBan(clientId: string): BannedClientEntry | null {
+  if (!clientId) return null;
+  const now = Date.now();
+  let pruned = false;
+  let found: BannedClientEntry | null = null;
+  db.bannedClientIds = db.bannedClientIds.filter((b) => {
+    if (b.until > 0 && b.until <= now) {
+      pruned = true;
+      return false;
+    }
+    if (b.clientId === clientId) {
+      found = b;
+    }
+    return true;
+  });
+  if (pruned) saveDb(db);
+  return found;
+}
+
+function flagCheatAttempt(account: StoredAccount, reason: string) {
+  account.cheatFlags = (account.cheatFlags || 0) + 1;
+  account.lastCheatReason = reason.slice(0, 140);
+  account.lastCheatAt = Date.now();
+}
+
+const RESERVED_BOT_NAMES = new Set([
+  'admin',
+  'administrator',
+  'owner',
+  'creator',
+  'создатель',
+  'system',
+  'bot',
+  'moderator',
+  'helper',
+  'support',
+  'blackstant',
+]);
+
 function parseDeviceLabel(ua: string): string {
   if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
   if (/Android/i.test(ua)) return 'Android';
@@ -499,7 +787,11 @@ function parseDeviceLabel(ua: string): string {
   return 'Браузер';
 }
 
-function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
+function sanitizeSave(
+  raw: unknown,
+  preserveVip?: boolean,
+  preserveBlackoff?: number
+): AccountSave {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Partial<AccountSave>;
   const coins =
     typeof s.coins === 'number' && Number.isFinite(s.coins)
@@ -517,15 +809,16 @@ function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
 
   const helmets = Array.isArray(s.helmets)
     ? Array.from(new Set(s.helmets.filter((x): x is string => typeof x === 'string'))).slice(0, 30)
-    : ['mx_start'];
+    : ['mx_start', 'mx_street_white'];
   if (!helmets.includes('mx_start')) helmets.unshift('mx_start');
+  if (!helmets.includes('mx_street_white')) helmets.push('mx_street_white');
   const curH = typeof s.curH === 'string' && helmets.includes(s.curH) ? s.curH : 'mx_start';
 
   const outfits = Array.isArray(s.outfits)
     ? Array.from(new Set(s.outfits.filter((x): x is string => typeof x === 'string'))).slice(0, 48)
-    : ['black_stant', 'street_white', 'nike_af1_street'];
+    : ['black_stant', 'street_white'];
   if (!outfits.includes('black_stant')) outfits.unshift('black_stant');
-  if (!outfits.includes('nike_af1_street')) outfits.push('nike_af1_street');
+  if (!outfits.includes('street_white')) outfits.push('street_white');
   const curO = typeof s.curO === 'string' && outfits.includes(s.curO) ? s.curO : 'black_stant';
 
   const vesc = Array.isArray(s.vesc)
@@ -533,15 +826,37 @@ function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
     : [];
 
   const vip = typeof preserveVip === 'boolean' ? preserveVip : Boolean(s.vip);
-  const paints: Record<string, { primary?: string; secondary?: string }> = {};
+  const blackoff =
+    typeof preserveBlackoff === 'number' && Number.isFinite(preserveBlackoff)
+      ? Math.max(0, Math.min(100_000_000, Math.floor(preserveBlackoff)))
+      : typeof s.blackoff === 'number' && Number.isFinite(s.blackoff)
+        ? Math.max(0, Math.min(100_000_000, Math.floor(s.blackoff)))
+        : 0;
+  const paints: Record<
+    string,
+    {
+      primary?: string;
+      secondary?: string;
+      swingarm?: string;
+      deck?: string;
+      stem?: string;
+      bars?: string;
+    }
+  > = {};
   if (s.paints && typeof s.paints === 'object') {
     const hexRe = /^#[0-9a-fA-F]{6}$/;
+    const paintFields = ['primary', 'secondary', 'swingarm', 'deck', 'stem', 'bars'] as const;
     for (const [k, v] of Object.entries(s.paints).slice(0, 30)) {
       if (!v || typeof v !== 'object') continue;
-      const p = typeof v.primary === 'string' && hexRe.test(v.primary) ? v.primary : undefined;
-      const sec = typeof v.secondary === 'string' && hexRe.test(v.secondary) ? v.secondary : undefined;
-      if (p || sec) {
-        paints[k] = { ...(p ? { primary: p } : {}), ...(sec ? { secondary: sec } : {}) };
+      const entry: Record<string, string> = {};
+      for (const f of paintFields) {
+        const val = (v as Record<string, unknown>)[f];
+        if (typeof val === 'string' && hexRe.test(val)) {
+          entry[f] = val;
+        }
+      }
+      if (Object.keys(entry).length > 0) {
+        paints[k] = entry;
       }
     }
   }
@@ -602,6 +917,43 @@ function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
   if (!akbs.includes('stock')) akbs.unshift('stock');
   const curAkb = typeof s.curAkb === 'string' && akbs.includes(s.curAkb) ? s.curAkb : 'stock';
 
+  const scooterAkbs: Record<string, { owned: string[]; cur: string }> = {};
+  if (s.scooterAkbs && typeof s.scooterAkbs === 'object') {
+    for (const [k, entry] of Object.entries(s.scooterAkbs).slice(0, 30)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const ownedList = Array.isArray(entry.owned)
+        ? Array.from(
+            new Set(entry.owned.filter((x): x is string => typeof x === 'string' && validAkbs.has(x)))
+          )
+        : ['stock'];
+      if (!ownedList.includes('stock')) ownedList.unshift('stock');
+      const curItem =
+        typeof entry.cur === 'string' && ownedList.includes(entry.cur) ? entry.cur : 'stock';
+      if (ownedList.length > 1 || curItem !== 'stock') {
+        scooterAkbs[k] = { owned: ownedList, cur: curItem };
+      }
+    }
+  }
+
+  const validVescs = new Set(['stock', 'vesc_street', 'vesc_pro', 'vesc_race']);
+  const scooterVescs: Record<string, { owned: string[]; cur: string }> = {};
+  if (s.scooterVescs && typeof s.scooterVescs === 'object') {
+    for (const [k, entry] of Object.entries(s.scooterVescs).slice(0, 30)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const ownedList = Array.isArray(entry.owned)
+        ? Array.from(
+            new Set(entry.owned.filter((x): x is string => typeof x === 'string' && validVescs.has(x)))
+          )
+        : ['stock'];
+      if (!ownedList.includes('stock')) ownedList.unshift('stock');
+      const curItem =
+        typeof entry.cur === 'string' && ownedList.includes(entry.cur) ? entry.cur : 'stock';
+      if (ownedList.length > 1 || curItem !== 'stock') {
+        scooterVescs[k] = { owned: ownedList, cur: curItem };
+      }
+    }
+  }
+
   const motors = Array.isArray(s.motors)
     ? Array.from(new Set(s.motors.filter((x): x is string => typeof x === 'string'))).slice(0, 30)
     : [];
@@ -617,6 +969,7 @@ function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
     outfits,
     curO,
     vip,
+    blackoff,
     paints,
     lights,
     curLight,
@@ -624,6 +977,8 @@ function sanitizeSave(raw: unknown, preserveVip?: boolean): AccountSave {
     curUnderglow,
     akbs,
     curAkb,
+    scooterAkbs,
+    scooterVescs,
     motors,
   };
 }
@@ -670,11 +1025,12 @@ function getFreshSave(): AccountSave {
     own: ['c3'],
     cur: 'c3',
     vesc: [],
-    helmets: ['mx_start'],
+    helmets: ['mx_start', 'mx_street_white'],
     curH: 'mx_start',
-    outfits: ['black_stant', 'street_white', 'nike_af1_street'],
+    outfits: ['black_stant', 'street_white'],
     curO: 'black_stant',
     vip: false,
+    blackoff: 0,
     paints: {},
     lights: ['stock'],
     curLight: 'stock',
@@ -682,6 +1038,8 @@ function getFreshSave(): AccountSave {
     curUnderglow: 'default',
     akbs: ['stock'],
     curAkb: 'stock',
+    scooterAkbs: {},
+    scooterVescs: {},
     motors: [],
   };
 }
@@ -780,12 +1138,46 @@ async function startServer() {
         ? req.query.username.trim().replace(/^@+/, '')
         : '';
     const valid = USERNAME_REGEX.test(rawUser);
-    const exists = valid && db.accounts.some((a) => a.usernameLower === rawUser.toLowerCase());
-    res.json({ ok: true, valid, exists });
+    const lower = rawUser.toLowerCase();
+    const exists =
+      valid &&
+      (RESERVED_BOT_NAMES.has(lower) || db.accounts.some((a) => a.usernameLower === lower));
+    const totalRegistered = db.accounts.length;
+    const nextNum = isCreatorUsername(lower) ? 0 : Math.max(1, db.nextAccountNumber || 1);
+    res.json({
+      ok: true,
+      valid,
+      exists,
+      totalRegistered,
+      creatorNumber: 0,
+      nextAccountNumber: nextNum,
+    });
   });
 
   // Register a new account with username (юз) + password
   app.post('/api/auth/register', (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`reg:${ip}`, 8, 10 * 60_000)) {
+      res.status(429).json({
+        error: 'Слишком много регистраций с этого устройства. Подожди несколько минут.',
+      });
+      return;
+    }
+
+    const clientId = getClientIdFromReq(req);
+    const clientBan = findActiveClientBan(clientId);
+    if (clientBan) {
+      const minsLeft = Math.max(1, Math.ceil((clientBan.until - Date.now()) / 60_000));
+      res.status(403).json({
+        kicked: true,
+        error: `Доступ временно заблокирован (${clientBan.reason}). Подожди ${minsLeft} мин.`,
+        kickReason: clientBan.reason,
+        kickedBy: clientBan.by,
+        kickUntil: clientBan.until,
+      });
+      return;
+    }
+
     const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim().replace(/^@+/, '') : '';
     const rawPass = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -803,6 +1195,12 @@ async function startServer() {
     }
 
     const lower = rawUser.toLowerCase();
+    if (RESERVED_BOT_NAMES.has(lower)) {
+      res.status(403).json({
+        error: 'Этот юз зарезервирован системой! Выбери свой никнейм.',
+      });
+      return;
+    }
     if (db.accounts.some((a) => a.usernameLower === lower)) {
       res.status(409).json({
         error: 'Этот юз уже существует! Выбери другой или войди в аккаунт.',
@@ -810,22 +1208,48 @@ async function startServer() {
       return;
     }
 
+    // Anti-cheat starter guard: prevent pre-registering with hacked millions or donate exclusives
+    const rawStarter = sanitizeSave(req.body?.save, false, 0);
+    const starterHighTierLocked = new Set(['g4max', 'g5', 'thunder3', 'starkvarg']);
+    rawStarter.coins = Math.min(25_000, rawStarter.coins);
+    rawStarter.bestRun = Math.min(25_000, rawStarter.bestRun);
+    rawStarter.own = rawStarter.own.filter((id) => !starterHighTierLocked.has(id));
+    if (!rawStarter.own.includes('c3')) rawStarter.own.unshift('c3');
+    if (!rawStarter.own.includes(rawStarter.cur)) rawStarter.cur = 'c3';
+
     const salt = crypto.randomBytes(16).toString('hex');
     const now = Date.now();
+    const isCreator = isCreatorUsername(lower);
+    const accountNumber = isCreator ? 0 : Math.max(1, db.nextAccountNumber || 1);
+    if (!isCreator) {
+      db.nextAccountNumber = accountNumber + 1;
+    }
+
     const account: StoredAccount = {
       id: crypto.randomBytes(12).toString('hex'),
       username: rawUser,
       usernameLower: lower,
+      accountNumber,
       passwordHash: hashPassword(rawPass, salt),
       salt,
-      save: sanitizeSave(req.body?.save, false),
+      save: rawStarter,
+      lastSyncAt: now,
+      ...(clientId ? { lastClientId: clientId } : {}),
       createdAt: now,
       updatedAt: now,
     };
 
     db.accounts.push(account);
-    registerVisitor(`u:${account.id}`);
+    registerVisitor(`u:${account.id}`, clientId);
     saveDb(db);
+
+    const sortedRanks = [...db.accounts].sort((a, b) => {
+      const diff = Math.floor(b.save?.coins || 0) - Math.floor(a.save?.coins || 0);
+      if (diff !== 0) return diff;
+      return (b.save?.bestRun || 0) - (a.save?.bestRun || 0);
+    });
+    const foundRank = sortedRanks.findIndex((a) => a.id === account.id);
+    const leaderboardRank = foundRank >= 0 ? foundRank + 1 : db.accounts.length;
 
     const token = signToken(account.id);
     res.json({
@@ -833,15 +1257,26 @@ async function startServer() {
       user: {
         id: account.id,
         username: account.username,
+        accountNumber,
       },
       save: account.save,
+      accountNumber,
+      creatorNumber: 0,
+      leaderboardRank,
     });
   });
 
   // Login with username (юз) + password
   app.post('/api/auth/login', (req, res) => {
+    const ip = getReqIp(req);
+    if (!checkRateLimit(`login:${ip}`, 20, 5 * 60_000)) {
+      res.status(429).json({ error: 'Слишком много попыток входа. Подожди пару минут.' });
+      return;
+    }
+
     const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim().replace(/^@+/, '') : '';
     const rawPass = typeof req.body?.password === 'string' ? req.body.password : '';
+    const clientId = getClientIdFromReq(req);
 
     if (!rawUser || !rawPass) {
       res.status(400).json({ error: 'Введи юз и пароль.' });
@@ -866,12 +1301,24 @@ async function startServer() {
       return;
     }
 
+    if (clientId && account.lastClientId !== clientId) {
+      account.lastClientId = clientId;
+      saveDb(db);
+    }
+
+    const accNum =
+      typeof account.accountNumber === 'number'
+        ? account.accountNumber
+        : isCreatorUsername(account.usernameLower)
+          ? 0
+          : 1;
     const token = signToken(account.id);
     res.json({
       token,
       user: {
         id: account.id,
         username: account.username,
+        accountNumber: accNum,
       },
       save: account.save,
     });
@@ -896,25 +1343,50 @@ async function startServer() {
       return;
     }
     let coinsOverride: number | undefined;
+    let blackoffOverride: number | undefined;
     let saveOverride: AccountSave | undefined;
     if (account.pendingFullReset) {
       saveOverride = account.save;
       delete account.pendingFullReset;
       delete account.pendingCoinsSync;
+      delete account.pendingBlackoffSync;
+      delete account.pendingTradeSync;
       saveDb(db);
-    } else if (typeof account.pendingCoinsSync === 'number') {
-      coinsOverride = account.pendingCoinsSync;
-      account.save.coins = coinsOverride;
-      delete account.pendingCoinsSync;
+    } else if (account.pendingTradeSync) {
+      saveOverride = account.save;
+      delete account.pendingTradeSync;
       saveDb(db);
+    } else {
+      let dirty = false;
+      if (typeof account.pendingCoinsSync === 'number') {
+        coinsOverride = account.pendingCoinsSync;
+        account.save.coins = coinsOverride;
+        delete account.pendingCoinsSync;
+        dirty = true;
+      }
+      if (typeof account.pendingBlackoffSync === 'number') {
+        blackoffOverride = account.pendingBlackoffSync;
+        account.save.blackoff = blackoffOverride;
+        delete account.pendingBlackoffSync;
+        dirty = true;
+      }
+      if (dirty) saveDb(db);
     }
+    const accNum =
+      typeof account.accountNumber === 'number'
+        ? account.accountNumber
+        : isCreatorUsername(account.usernameLower)
+          ? 0
+          : 1;
     res.json({
       user: {
         id: account.id,
         username: account.username,
+        accountNumber: accNum,
       },
       save: account.save,
       ...(typeof coinsOverride === 'number' ? { coinsOverride } : {}),
+      ...(typeof blackoffOverride === 'number' ? { blackoffOverride } : {}),
       ...(saveOverride ? { saveOverride } : {}),
     });
   });
@@ -943,7 +1415,7 @@ async function startServer() {
     res.json({ ok: true, deletedUsername: removed.username });
   });
 
-  // Sync player coins, best run & garage to account + Wealth Leaderboard
+  // Sync player coins, best run & garage to account + Wealth Leaderboard (with Server Anti-Cheat)
   app.post('/api/profile/sync', (req, res) => {
     const check = getAuthCheck(req);
     if (check.kicked) {
@@ -961,37 +1433,400 @@ async function startServer() {
       res.status(401).json({ error: 'Не авторизован' });
       return;
     }
-    // If admin triggered a full account reset, enforce it instead of accepting stale client save
-    if (account.pendingFullReset) {
-      const resetSave = account.save;
+
+    if (!checkRateLimit(`sync:${account.id}`, 35, 10_000)) {
+      res.status(429).json({ error: 'Слишком частая синхронизация (анти-бот защита).' });
+      return;
+    }
+
+    const clientId = getClientIdFromReq(req);
+    if (clientId && account.lastClientId !== clientId) {
+      account.lastClientId = clientId;
+    }
+
+    // If admin triggered a full account reset or another player accepted a trade, push authoritative save
+    if (account.pendingFullReset || account.pendingTradeSync) {
+      const serverSave = account.save;
       delete account.pendingFullReset;
+      delete account.pendingTradeSync;
       delete account.pendingCoinsSync;
+      delete account.pendingBlackoffSync;
+      account.lastSyncAt = Date.now();
       account.updatedAt = Date.now();
       saveDb(db);
       res.json({
         ok: true,
-        vip: Boolean(resetSave.vip),
-        saveOverride: resetSave,
+        vip: Boolean(serverSave.vip),
+        blackoffOverride: Math.max(0, Math.floor(serverSave.blackoff || 0)),
+        saveOverride: serverSave,
       });
       return;
     }
-    // Preserve server-authoritative VIP flag and pending admin coin adjustments
+
+    const now = Date.now();
+    const isOwnerBypass =
+      isCreatorUsername(account.usernameLower) || isBlackOwner(getAdminSession(req));
+
+    // Preserve server-authoritative VIP flag, blackoff balance, and pending admin adjustments
     const currentVip = Boolean(account.save.vip);
+    const currentBlackoff = Math.max(0, Math.floor(account.save.blackoff || 0));
     const pendingCoins = account.pendingCoinsSync;
-    account.save = sanitizeSave(req.body?.save, currentVip);
+    const pendingBlackoff = account.pendingBlackoffSync;
+    const authoritativeBlackoff =
+      typeof pendingBlackoff === 'number' ? Math.max(0, Math.floor(pendingBlackoff)) : currentBlackoff;
+    const clientBlackoff =
+      typeof req.body?.save?.blackoff === 'number' && Number.isFinite(req.body.save.blackoff)
+        ? Math.max(0, Math.floor(req.body.save.blackoff))
+        : 0;
+
+    const prevCoins = Math.max(0, Math.floor(account.save.coins || 0));
+    const prevOwn = Array.isArray(account.save.own) ? [...account.save.own] : ['c3'];
+    const sanitized = sanitizeSave(req.body?.save, currentVip, authoritativeBlackoff);
+
+    let antiCheatBlocked = false;
+    let antiCheatMessage = '';
     let coinsOverride: number | undefined;
+
+    if (!isOwnerBypass) {
+      // 1) Block client attempts to self-grant donate-only exclusives (g4max, g5) without buying via server
+      const donateOnlyIds = ['g4max', 'g5'];
+      const filteredOwn = sanitized.own.filter(
+        (id) => !donateOnlyIds.includes(id) || prevOwn.includes(id)
+      );
+      if (filteredOwn.length !== sanitized.own.length) {
+        sanitized.own = filteredOwn;
+        if (!sanitized.own.includes(sanitized.cur)) {
+          sanitized.cur = sanitized.own[sanitized.own.length - 1] || 'c3';
+        }
+        flagCheatAttempt(account, 'Попытка добавить донат-самокат без оплаты');
+        antiCheatBlocked = true;
+        antiCheatMessage = 'Античит: донат-самокаты выдаются только при покупке за blackoff.';
+      }
+
+      // 2) Block spoofed blackoff increases
+      if (typeof pendingBlackoff !== 'number' && clientBlackoff > authoritativeBlackoff) {
+        flagCheatAttempt(
+          account,
+          `Попытка накрутить blackoff (${authoritativeBlackoff} -> ${clientBlackoff})`
+        );
+      }
+
+      // 3) Server-side coin gain velocity check (blocks DevTools / bot scripts self-minting millions)
+      if (typeof pendingCoins !== 'number') {
+        const elapsedSec = Math.max(1, (now - (account.lastSyncAt ?? account.updatedAt ?? now)) / 1000);
+        const maxLegitGain = Math.min(2_500_000, Math.max(250_000, Math.round(elapsedSec * 15_000)));
+        const delta = sanitized.coins - prevCoins;
+        if (delta > maxLegitGain) {
+          sanitized.coins = prevCoins;
+          coinsOverride = prevCoins;
+          antiCheatBlocked = true;
+          antiCheatMessage = `Античит заблокировал подозрительное начисление (+${delta.toLocaleString('ru-RU')} 🪙).`;
+          flagCheatAttempt(account, `Накрутка блексов: +${delta} за ${elapsedSec.toFixed(1)}с`);
+        }
+      }
+    }
+
+    account.save = sanitized;
     if (typeof pendingCoins === 'number') {
       account.save.coins = pendingCoins;
       coinsOverride = pendingCoins;
       delete account.pendingCoinsSync;
     }
-    account.updatedAt = Date.now();
+    let blackoffOverride: number | undefined;
+    if (typeof pendingBlackoff === 'number' || clientBlackoff !== authoritativeBlackoff) {
+      blackoffOverride = authoritativeBlackoff;
+    }
+    if (typeof pendingBlackoff === 'number') {
+      delete account.pendingBlackoffSync;
+    }
+    account.lastSyncAt = now;
+    account.updatedAt = now;
     saveDb(db);
     res.json({
       ok: true,
       vip: currentVip,
       ...(typeof coinsOverride === 'number' ? { coinsOverride } : {}),
+      ...(typeof blackoffOverride === 'number' ? { blackoffOverride } : {}),
+      ...(antiCheatBlocked ? { antiCheatBlocked: true, antiCheatMessage } : {}),
     });
+  });
+
+  const DONATE_SCOOTER_PRICES: Record<string, number> = {
+    xiaomi: 2_000,
+    g2: 2_500,
+    m2: 3_000,
+    gm: 3_500,
+    ec02: 4_000,
+    g1: 4_500,
+    g77: 6_000,
+    wish01: 7_500,
+    f3: 8_500,
+    g2max: 9_500,
+    teverun: 11_000,
+    g2ultra: 11_500,
+    nerpa: 12_500,
+    g4custom: 13_500,
+    thunder1: 14_500,
+    wish02pro: 15_500,
+    g2pro: 18_000,
+    lx11: 21_000,
+    surron: 24_000,
+    g4max: 25_000,
+    g5: 50_000,
+    thunder3: 65_000,
+    starkvarg: 85_000,
+  };
+
+  // Authoritative server-side scooter purchase with blackoff currency
+  app.post('/api/shop/buy-donate-scooter', (req, res) => {
+    const check = getAuthCheck(req);
+    if (check.kicked) {
+      res.status(403).json({
+        kicked: true,
+        error: `Тебя кикнул админ ${check.kicked.by}: ${check.kicked.reason}`,
+      });
+      return;
+    }
+    const account = check.account;
+    if (!account) {
+      res.status(401).json({ error: 'Войди в аккаунт, чтобы покупать самокаты за blackoff.' });
+      return;
+    }
+    const scooterId = typeof req.body?.scooterId === 'string' ? req.body.scooterId.trim() : '';
+    const price = DONATE_SCOOTER_PRICES[scooterId];
+    if (!price) {
+      res.status(400).json({ error: 'Этот самокат не продаётся за blackoff.' });
+      return;
+    }
+    const own = Array.isArray(account.save.own) ? [...account.save.own] : ['c3'];
+    if (own.includes(scooterId)) {
+      res.json({
+        ok: true,
+        blackoff: Math.max(0, Math.floor(account.save.blackoff || 0)),
+        own,
+        cur: account.save.cur,
+      });
+      return;
+    }
+    const bal = Math.max(0, Math.floor(account.save.blackoff || 0));
+    if (bal < price) {
+      res.status(400).json({ error: `Недостаточно blackoff (нужно ${price.toLocaleString('ru-RU')}).` });
+      return;
+    }
+    const nextBlackoff = bal - price;
+    own.push(scooterId);
+    account.save.blackoff = nextBlackoff;
+    account.save.own = own;
+    account.save.cur = scooterId;
+    delete account.pendingBlackoffSync;
+    account.updatedAt = Date.now();
+    saveDb(db);
+    res.json({
+      ok: true,
+      blackoff: nextBlackoff,
+      own,
+      cur: scooterId,
+    });
+  });
+
+  // ── Networked Donate Shop Orders (blackoff / VIP / coins) ──
+  const DONATE_PACK_CATALOG: Record<
+    string,
+    { title: string; kind: 'blackoff' | 'vip' | 'coins'; amount: number; priceUsd: number }
+  > = {
+    blackoff_10k: { title: '10 000 blackoff', kind: 'blackoff', amount: 10_000, priceUsd: 4 },
+    blackoff_25k: { title: '25 000 blackoff', kind: 'blackoff', amount: 25_000, priceUsd: 9 },
+    blackoff_50k: { title: '50 000 blackoff', kind: 'blackoff', amount: 50_000, priceUsd: 16 },
+    blackoff_100k: { title: '100 000 blackoff', kind: 'blackoff', amount: 100_000, priceUsd: 29 },
+    blackoff_250k: { title: '250 000 blackoff', kind: 'blackoff', amount: 250_000, priceUsd: 65 },
+    blackoff_500k: { title: '500 000 blackoff', kind: 'blackoff', amount: 500_000, priceUsd: 115 },
+    blackoff_1m: { title: '1 000 000 blackoff', kind: 'blackoff', amount: 1_000_000, priceUsd: 199 },
+    vip_status: { title: 'VIP статус (×2 блексы)', kind: 'vip', amount: 1, priceUsd: 2 },
+    coins_10k: { title: '10 000 блексов', kind: 'coins', amount: 10_000, priceUsd: 0.5 },
+    coins_50k: { title: '50 000 блексов', kind: 'coins', amount: 50_000, priceUsd: 1 },
+    coins_100k: { title: '100 000 блексов', kind: 'coins', amount: 100_000, priceUsd: 2 },
+    coins_500k: { title: '500 000 блексов', kind: 'coins', amount: 500_000, priceUsd: 4 },
+    coins_1m: { title: '1 000 000 блексов', kind: 'coins', amount: 1_000_000, priceUsd: 6 },
+  };
+
+  app.post('/api/donate/order', (req, res) => {
+    const check = getAuthCheck(req);
+    if (check.kicked) {
+      res.status(403).json({
+        kicked: true,
+        error: `Тебя кикнул админ ${check.kicked.by}: ${check.kicked.reason}`,
+      });
+      return;
+    }
+    const account = check.account;
+    if (!account) {
+      res.status(401).json({ error: 'Сначала войди в аккаунт, чтобы оформить заявку на донат.' });
+      return;
+    }
+    if (!checkRateLimit(`don_order:${account.id}`, 6, 60_000)) {
+      res.status(429).json({ error: 'Слишком много заявок подряд. Подожди минуту.' });
+      return;
+    }
+    const packId = typeof req.body?.packId === 'string' ? req.body.packId.trim() : '';
+    const spec = DONATE_PACK_CATALOG[packId];
+    if (!spec) {
+      res.status(400).json({ error: 'Неизвестный товар донат-магазина.' });
+      return;
+    }
+    const payMethod: 'usd' | 'stars' = req.body?.payMethod === 'stars' ? 'stars' : 'usd';
+    const pendingCount = db.donateOrders.filter(
+      (o) => o.userId === account.id && o.status === 'pending'
+    ).length;
+    if (pendingCount >= 5) {
+      res.status(400).json({ error: 'У тебя уже 5 активных заявок. Дождись подтверждения BLACK.' });
+      return;
+    }
+    const priceStars = Math.max(25, Math.round(spec.priceUsd * 50));
+    const order: DonateOrderItem = {
+      id: `don_${crypto.randomBytes(6).toString('hex')}`,
+      userId: account.id,
+      username: account.username,
+      packId,
+      title: spec.title,
+      kind: spec.kind,
+      amount: spec.amount,
+      priceUsd: spec.priceUsd,
+      priceStars,
+      payMethod,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    db.donateOrders.unshift(order);
+    if (db.donateOrders.length > 300) {
+      db.donateOrders = db.donateOrders.slice(0, 300);
+    }
+    saveDb(db);
+    res.json({ ok: true, order });
+  });
+
+  app.get('/api/donate/my-orders', (req, res) => {
+    const check = getAuthCheck(req);
+    if (!check.account) {
+      res.status(401).json({ error: 'Не авторизован' });
+      return;
+    }
+    const me = check.account;
+    const orders = db.donateOrders.filter((o) => o.userId === me.id).slice(0, 20);
+    res.json({
+      ok: true,
+      orders,
+      blackoff: Math.max(0, Math.floor(me.save.blackoff || 0)),
+      vip: Boolean(me.save.vip),
+      coins: Math.max(0, Math.floor(me.save.coins || 0)),
+    });
+  });
+
+  app.get('/api/admin/donate-orders', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK управляет донат-заявками.' });
+      return;
+    }
+    const statusWeight = { pending: 0, approved: 1, rejected: 2 };
+    const orders = [...db.donateOrders]
+      .sort((a, b) => {
+        if (statusWeight[a.status] !== statusWeight[b.status]) {
+          return statusWeight[a.status] - statusWeight[b.status];
+        }
+        return b.createdAt - a.createdAt;
+      })
+      .slice(0, 100);
+    res.json({ ok: true, orders });
+  });
+
+  app.post('/api/admin/donate-orders/:id/approve', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может выдавать донат.' });
+      return;
+    }
+    const order = db.donateOrders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Заявка не найдена.' });
+      return;
+    }
+    if (order.status !== 'pending') {
+      res.status(409).json({ error: 'Эта заявка уже обработана.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === order.userId);
+    if (!target) {
+      order.status = 'rejected';
+      order.resolvedAt = Date.now();
+      order.resolvedBy = session.actor;
+      saveDb(db);
+      res.status(404).json({ error: 'Игрок не найден.' });
+      return;
+    }
+
+    if (order.kind === 'blackoff') {
+      const nextBal = Math.min(100_000_000, Math.max(0, Math.floor(target.save.blackoff || 0)) + order.amount);
+      target.save.blackoff = nextBal;
+      target.pendingBlackoffSync = nextBal;
+    } else if (order.kind === 'vip') {
+      target.save.vip = true;
+    } else if (order.kind === 'coins') {
+      const nextCoins = Math.min(999_999_999, Math.max(0, Math.floor(target.save.coins || 0)) + order.amount);
+      target.save.coins = nextCoins;
+      target.pendingCoinsSync = nextCoins;
+    }
+
+    target.updatedAt = Date.now();
+    order.status = 'approved';
+    order.resolvedAt = Date.now();
+    order.resolvedBy = session.actor;
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      order,
+      user: {
+        id: target.id,
+        username: target.username,
+        coins: target.save.coins,
+        blackoff: Math.max(0, Math.floor(target.save.blackoff || 0)),
+        vip: Boolean(target.save.vip),
+      },
+    });
+  });
+
+  app.post('/api/admin/donate-orders/:id/reject', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может отклонять заявки.' });
+      return;
+    }
+    const order = db.donateOrders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Заявка не найдена.' });
+      return;
+    }
+    if (order.status !== 'pending') {
+      res.status(409).json({ error: 'Эта заявка уже обработана.' });
+      return;
+    }
+    order.status = 'rejected';
+    order.resolvedAt = Date.now();
+    order.resolvedBy = session.actor;
+    saveDb(db);
+    res.json({ ok: true, order });
   });
 
   // Wealth Leaderboard (Top 50 richest registered players + live online flags)
@@ -1060,7 +1895,7 @@ async function startServer() {
       scooter,
     });
     const visitorKey = me?.id ? `u:${me.id}` : clientId ? `c:${clientId}` : fallbackKey;
-    registerVisitor(visitorKey);
+    registerVisitor(visitorKey, clientId);
     const adminSession = getAdminSession(req);
     if (adminSession) {
       touchAdminPresence(adminSession.staffId);
@@ -1073,7 +1908,8 @@ async function startServer() {
       onlinePlayersCount: Math.max(1, onlinePlayersCount),
       onlineUsersCount,
       onlineAdminsCount,
-      totalVisits: Math.max(1, db.totalVisits, db.accounts.length),
+      totalRegistered: db.accounts.length,
+      totalVisits: Math.max(1, db.totalVisits, db.accounts.length, db.visitedClientIds.length),
       staff,
     });
   });
@@ -1087,7 +1923,8 @@ async function startServer() {
       onlinePlayersCount: Math.max(0, onlinePlayersCount),
       onlineUsersCount,
       onlineAdminsCount,
-      totalVisits: Math.max(1, db.totalVisits, db.accounts.length),
+      totalRegistered: db.accounts.length,
+      totalVisits: Math.max(1, db.totalVisits, db.accounts.length, db.visitedClientIds.length),
       staff,
     });
   });
@@ -1338,7 +2175,14 @@ async function startServer() {
       .map((acc) => ({
         id: acc.id,
         username: acc.username,
+        accountNumber:
+          typeof acc.accountNumber === 'number'
+            ? acc.accountNumber
+            : isCreatorUsername(acc.usernameLower)
+              ? 0
+              : 1,
         coins: acc.save.coins,
+        blackoff: Math.max(0, Math.floor(acc.save.blackoff || 0)),
         vip: Boolean(acc.save.vip),
         curScooter: acc.save.cur,
         online: onlineUserIds.has(acc.id),
@@ -1346,6 +2190,8 @@ async function startServer() {
         kickedUntil: typeof acc.kickUntil === 'number' && acc.kickUntil > now ? acc.kickUntil : 0,
         kickReason: acc.kickReason || '',
         kickedBy: acc.kickedBy || '',
+        cheatFlags: acc.cheatFlags || 0,
+        lastCheatReason: acc.lastCheatReason || '',
       }));
     res.json({ users });
   });
@@ -1407,6 +2253,16 @@ async function startServer() {
     target.kickedBy = session.actor;
     target.kickUntil = durationMin > 0 ? now + durationMin * 60_000 : 0;
     target.updatedAt = now;
+    if (target.lastClientId) {
+      const banUntil = durationMin > 0 ? now + durationMin * 60_000 : now + 10 * 60_000;
+      db.bannedClientIds = db.bannedClientIds.filter((b) => b.clientId !== target.lastClientId);
+      db.bannedClientIds.push({
+        clientId: target.lastClientId,
+        until: banUntil,
+        reason,
+        by: session.actor,
+      });
+    }
     saveDb(db);
 
     res.json({
@@ -1437,6 +2293,9 @@ async function startServer() {
     delete target.kickUntil;
     delete target.kickReason;
     delete target.kickedBy;
+    if (target.lastClientId) {
+      db.bannedClientIds = db.bannedClientIds.filter((b) => b.clientId !== target.lastClientId);
+    }
     target.updatedAt = Date.now();
     saveDb(db);
     res.json({ ok: true, username: target.username });
@@ -1475,6 +2334,7 @@ async function startServer() {
         id: target.id,
         username: target.username,
         coins: target.save.coins,
+        blackoff: Math.max(0, Math.floor(target.save.blackoff || 0)),
         vip: Boolean(target.save.vip),
         curScooter: target.save.cur,
         updatedAt: target.updatedAt,
@@ -1536,6 +2396,70 @@ async function startServer() {
         id: target.id,
         username: target.username,
         coins: target.save.coins,
+        blackoff: Math.max(0, Math.floor(target.save.blackoff || 0)),
+        vip: Boolean(target.save.vip),
+        curScooter: target.save.cur,
+        updatedAt: target.updatedAt,
+      },
+    });
+  });
+
+  // Admin: add, remove, or set blackoff donate currency for any player (OWNER BLACK ONLY)
+  app.post('/api/admin/blackoff', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может выдавать blackoff.' });
+      return;
+    }
+    const rawUser =
+      typeof req.body?.username === 'string'
+        ? req.body.username.trim().replace(/^@+/, '')
+        : '';
+    const mode = req.body?.mode === 'add' || req.body?.mode === 'set' ? req.body.mode : 'remove';
+    const rawAmount = Number(req.body?.amount);
+
+    if (!rawUser) {
+      res.status(400).json({ error: 'Введи @юз игрока.' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount < 0) {
+      res.status(400).json({ error: 'Введи корректную сумму blackoff.' });
+      return;
+    }
+
+    const target = db.accounts.find((a) => a.usernameLower === rawUser.toLowerCase());
+    if (!target) {
+      res.status(404).json({ error: `Игрок @${rawUser} не найден.` });
+      return;
+    }
+
+    const current = Math.max(0, Math.floor(target.save.blackoff || 0));
+    const cleanAmt = Math.min(100_000_000, Math.floor(rawAmount));
+    let nextBlackoff = current;
+    if (mode === 'add') {
+      nextBlackoff = Math.min(100_000_000, current + cleanAmt);
+    } else if (mode === 'set') {
+      nextBlackoff = cleanAmt;
+    } else {
+      nextBlackoff = Math.max(0, current - cleanAmt);
+    }
+
+    target.save.blackoff = nextBlackoff;
+    target.pendingBlackoffSync = nextBlackoff;
+    target.updatedAt = Date.now();
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      user: {
+        id: target.id,
+        username: target.username,
+        coins: target.save.coins,
+        blackoff: nextBlackoff,
         vip: Boolean(target.save.vip),
         curScooter: target.save.cur,
         updatedAt: target.updatedAt,
@@ -1571,6 +2495,7 @@ async function startServer() {
     target.save = getFreshSave();
     target.pendingFullReset = true;
     delete target.pendingCoinsSync;
+    delete target.pendingBlackoffSync;
     target.updatedAt = Date.now();
     saveDb(db);
 
@@ -1580,6 +2505,7 @@ async function startServer() {
         id: target.id,
         username: target.username,
         coins: target.save.coins,
+        blackoff: 0,
         vip: Boolean(target.save.vip),
         curScooter: target.save.cur,
         updatedAt: target.updatedAt,
@@ -1603,6 +2529,7 @@ async function startServer() {
       acc.save = getFreshSave();
       acc.pendingFullReset = true;
       delete acc.pendingCoinsSync;
+      delete acc.pendingBlackoffSync;
       acc.updatedAt = now;
     }
     db.redeemedChecks = {};
@@ -2015,6 +2942,412 @@ async function startServer() {
       // Fall through to 404
     }
     res.status(404).json({ error: 'Файл BLACK_STANT.apk ещё не загружен на сервер.' });
+  });
+
+  // ── Player-to-Player Trades by @username (@юз) ──
+  const TRADEABLE_SCOOTERS = new Set([
+    'xiaomi',
+    'g2',
+    'm2',
+    'gm',
+    'ec02',
+    'g1',
+    'g77',
+    'wish01',
+    'f3',
+    'g2max',
+    'teverun',
+    'g2ultra',
+    'nerpa',
+    'g4custom',
+    'thunder1',
+    'wish02pro',
+    'g2pro',
+    'lx11',
+    'surron',
+    'g5',
+    'g4max',
+    'thunder3',
+    'starkvarg',
+  ]);
+
+  // ── Live Events & Shop Discounts (Managed by Owner BLACK, visible to ALL players) ──
+  app.get('/api/live-feed', (_req, res) => {
+    const events = [...db.events].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
+    const discounts = [...db.discounts].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
+    res.json({ ok: true, events, discounts });
+  });
+
+  app.get('/api/events', (_req, res) => {
+    const events = [...db.events].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
+    const discounts = [...db.discounts].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
+    res.json({ ok: true, events, discounts });
+  });
+
+  app.post('/api/admin/events', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может публиковать ивенты.' });
+      return;
+    }
+    const title =
+      typeof req.body?.title === 'string'
+        ? req.body.title.trim().replace(/\s+/g, ' ').slice(0, 80)
+        : '';
+    const description =
+      typeof req.body?.description === 'string'
+        ? req.body.description.trim().replace(/\s+/g, ' ').slice(0, 500)
+        : '';
+    const tag =
+      typeof req.body?.tag === 'string' && req.body.tag.trim()
+        ? req.body.tag.trim().replace(/\s+/g, ' ').slice(0, 32)
+        : 'Ивент от BLACK';
+
+    if (title.length < 2) {
+      res.status(400).json({ error: 'Напиши заголовок ивента (минимум 2 символа).' });
+      return;
+    }
+    if (description.length < 2) {
+      res.status(400).json({ error: 'Напиши описание, что будет в ивенте.' });
+      return;
+    }
+
+    const eventItem: ServerEventItem = {
+      id: `ev_${crypto.randomBytes(6).toString('hex')}`,
+      title,
+      tag,
+      description,
+      author: session.actor || 'BLACK',
+      createdAt: Date.now(),
+    };
+    db.events.unshift(eventItem);
+    if (db.events.length > 50) {
+      db.events = db.events.slice(0, 50);
+    }
+    saveDb(db);
+    res.json({ ok: true, event: eventItem, events: db.events });
+  });
+
+  app.delete('/api/admin/events/:id', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может удалять ивенты.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const idx = db.events.findIndex((e) => e.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Ивент не найден.' });
+      return;
+    }
+    db.events.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true, deletedId: id, events: db.events });
+  });
+
+  app.post('/api/admin/discounts', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может включать скидки.' });
+      return;
+    }
+    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : 'all';
+    if (target !== 'all' && !TRADEABLE_SCOOTERS.has(target)) {
+      res.status(400).json({ error: 'Некорректная цель для скидки.' });
+      return;
+    }
+    const rawPct = Number(req.body?.percent);
+    if (!Number.isFinite(rawPct) || rawPct < 5 || rawPct > 90) {
+      res.status(400).json({ error: 'Скидка должна быть от 5% до 90%.' });
+      return;
+    }
+    const percent = Math.round(rawPct);
+    const label =
+      typeof req.body?.label === 'string' && req.body.label.trim()
+        ? req.body.label.trim().replace(/\s+/g, ' ').slice(0, 48)
+        : `Скидка от BLACK −${percent}%`;
+
+    // Replace existing discount for the exact same target so there are no duplicate rules
+    db.discounts = db.discounts.filter((d) => d.target !== target);
+    const discountItem: ServerDiscountItem = {
+      id: `disc_${crypto.randomBytes(6).toString('hex')}`,
+      target,
+      percent,
+      label,
+      createdBy: session.actor || 'BLACK',
+      createdAt: Date.now(),
+    };
+    db.discounts.unshift(discountItem);
+    if (db.discounts.length > 30) {
+      db.discounts = db.discounts.slice(0, 30);
+    }
+    saveDb(db);
+    res.json({ ok: true, discount: discountItem, discounts: db.discounts });
+  });
+
+  app.delete('/api/admin/discounts/:id', (req, res) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Нет доступа администратора.' });
+      return;
+    }
+    if (!isBlackOwner(session)) {
+      res.status(403).json({ error: 'Только главный админ BLACK может убирать скидки.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    if (id === 'all') {
+      db.discounts = [];
+      saveDb(db);
+      res.json({ ok: true, deletedId: 'all', discounts: [] });
+      return;
+    }
+    const idx = db.discounts.findIndex((d) => d.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Скидка не найдена.' });
+      return;
+    }
+    db.discounts.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true, deletedId: id, discounts: db.discounts });
+  });
+
+  const parseTradeScooterList = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    return Array.from(
+      new Set(
+        raw.filter((x): x is string => typeof x === 'string' && TRADEABLE_SCOOTERS.has(x))
+      )
+    ).slice(0, 6);
+  };
+
+  app.get('/api/trades', (req, res) => {
+    const check = getAuthCheck(req);
+    if (!check.account) {
+      res.status(401).json({ error: 'Войди в аккаунт, чтобы обмениваться с игроками.' });
+      return;
+    }
+    const me = check.account;
+    const { onlineUserIds } = getOnlinePlayerStats();
+    const incoming = db.trades
+      .filter((t) => t.toUserId === me.id && t.status === 'pending')
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const outgoing = db.trades
+      .filter((t) => t.fromUserId === me.id && (t.status === 'pending' || Date.now() - (t.resolvedAt || t.createdAt) < 180_000))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 12);
+    const players = db.accounts
+      .filter((a) => a.id !== me.id)
+      .map((a) => ({
+        id: a.id,
+        username: a.username,
+        own: (Array.isArray(a.save.own) ? a.save.own : ['c3']).filter((s) => TRADEABLE_SCOOTERS.has(s)),
+        curScooter: a.save.cur,
+        online: onlineUserIds.has(a.id),
+      }))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.username.localeCompare(b.username))
+      .slice(0, 80);
+    res.json({ ok: true, incoming, outgoing, players });
+  });
+
+  app.post('/api/trades', (req, res) => {
+    const check = getAuthCheck(req);
+    if (!check.account) {
+      res.status(401).json({ error: 'Войди в аккаунт, чтобы отправить обмен.' });
+      return;
+    }
+    const me = check.account;
+    const rawTarget =
+      typeof req.body?.toUsername === 'string' ? req.body.toUsername.trim().replace(/^@+/, '') : '';
+    if (!rawTarget) {
+      res.status(400).json({ error: 'Укажи @юз игрока.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.usernameLower === rawTarget.toLowerCase());
+    if (!target) {
+      res.status(404).json({ error: `Игрок @${rawTarget} не найден.` });
+      return;
+    }
+    if (target.id === me.id) {
+      res.status(400).json({ error: 'Нельзя отправить обмен самому себе.' });
+      return;
+    }
+
+    const giveScooters = parseTradeScooterList(req.body?.giveScooters);
+    const wantScooters = parseTradeScooterList(req.body?.wantScooters);
+    const rawGiveCoins = Number(req.body?.giveCoins ?? 0);
+    const rawWantCoins = Number(req.body?.wantCoins ?? 0);
+    const giveCoins = Number.isFinite(rawGiveCoins) ? Math.max(0, Math.min(999_999_999, Math.floor(rawGiveCoins))) : 0;
+    const wantCoins = Number.isFinite(rawWantCoins) ? Math.max(0, Math.min(999_999_999, Math.floor(rawWantCoins))) : 0;
+
+    if (giveScooters.length === 0 && wantScooters.length === 0 && giveCoins === 0 && wantCoins === 0) {
+      res.status(400).json({ error: 'Добавь хотя бы один самокат или блексы в обмен.' });
+      return;
+    }
+
+    const myOwn = Array.isArray(me.save.own) ? me.save.own : ['c3'];
+    for (const sc of giveScooters) {
+      if (!myOwn.includes(sc)) {
+        res.status(400).json({ error: 'У тебя нет одного из выбранных самокатов.' });
+        return;
+      }
+    }
+    if ((me.save.coins || 0) < giveCoins) {
+      res.status(400).json({ error: 'Недостаточно блексов для доплаты в обмене.' });
+      return;
+    }
+
+    const targetOwn = Array.isArray(target.save.own) ? target.save.own : ['c3'];
+    for (const sc of wantScooters) {
+      if (!targetOwn.includes(sc)) {
+        res.status(400).json({ error: `У игрока @${target.username} нет выбранного самоката.` });
+        return;
+      }
+    }
+
+    const trade: TradeOffer = {
+      id: `tr_${crypto.randomBytes(8).toString('hex')}`,
+      fromUserId: me.id,
+      fromUsername: me.username,
+      toUserId: target.id,
+      toUsername: target.username,
+      giveScooters,
+      giveCoins,
+      wantScooters,
+      wantCoins,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    db.trades.unshift(trade);
+    if (db.trades.length > 400) {
+      db.trades = db.trades.slice(0, 400);
+    }
+    saveDb(db);
+    res.json({ ok: true, trade });
+  });
+
+  app.post('/api/trades/:id/accept', (req, res) => {
+    const check = getAuthCheck(req);
+    if (!check.account) {
+      res.status(401).json({ error: 'Войди в аккаунт.' });
+      return;
+    }
+    const me = check.account;
+    const trade = db.trades.find((t) => t.id === req.params.id);
+    if (!trade || trade.status !== 'pending') {
+      res.status(404).json({ error: 'Предложение обмена уже неактивно.' });
+      return;
+    }
+    if (trade.toUserId !== me.id) {
+      res.status(403).json({ error: 'Этот обмен адресован другому игроку.' });
+      return;
+    }
+    const sender = db.accounts.find((a) => a.id === trade.fromUserId);
+    if (!sender) {
+      trade.status = 'declined';
+      trade.resolvedAt = Date.now();
+      saveDb(db);
+      res.status(404).json({ error: 'Отправитель больше не существует.' });
+      return;
+    }
+
+    const senderOwn = Array.isArray(sender.save.own) ? [...sender.save.own] : ['c3'];
+    const meOwn = Array.isArray(me.save.own) ? [...me.save.own] : ['c3'];
+
+    for (const sc of trade.giveScooters) {
+      if (!senderOwn.includes(sc)) {
+        trade.status = 'declined';
+        trade.resolvedAt = Date.now();
+        saveDb(db);
+        res.status(409).json({ error: `У @${sender.username} больше нет этого самоката.` });
+        return;
+      }
+    }
+    for (const sc of trade.wantScooters) {
+      if (!meOwn.includes(sc)) {
+        res.status(409).json({ error: 'У тебя нет запрашиваемого самоката в гараже.' });
+        return;
+      }
+    }
+    if ((sender.save.coins || 0) < trade.giveCoins) {
+      trade.status = 'declined';
+      trade.resolvedAt = Date.now();
+      saveDb(db);
+      res.status(409).json({ error: `У @${sender.username} недостаточно блексов.` });
+      return;
+    }
+    if ((me.save.coins || 0) < trade.wantCoins) {
+      res.status(409).json({ error: 'У тебя недостаточно блексов для этого обмена.' });
+      return;
+    }
+
+    // Atomic scooter swap
+    const nextSenderOwn = senderOwn.filter((id) => !trade.giveScooters.includes(id));
+    for (const sc of trade.wantScooters) {
+      if (!nextSenderOwn.includes(sc)) nextSenderOwn.push(sc);
+    }
+    if (!nextSenderOwn.includes('c3')) nextSenderOwn.unshift('c3');
+
+    const nextMeOwn = meOwn.filter((id) => !trade.wantScooters.includes(id));
+    for (const sc of trade.giveScooters) {
+      if (!nextMeOwn.includes(sc)) nextMeOwn.push(sc);
+    }
+    if (!nextMeOwn.includes('c3')) nextMeOwn.unshift('c3');
+
+    sender.save.own = nextSenderOwn;
+    if (!nextSenderOwn.includes(sender.save.cur)) {
+      sender.save.cur = trade.wantScooters[0] || nextSenderOwn[nextSenderOwn.length - 1] || 'c3';
+    }
+    sender.save.coins = Math.max(0, Math.min(999_999_999, (sender.save.coins || 0) - trade.giveCoins + trade.wantCoins));
+    sender.pendingTradeSync = true;
+    sender.updatedAt = Date.now();
+
+    me.save.own = nextMeOwn;
+    if (!nextMeOwn.includes(me.save.cur)) {
+      me.save.cur = trade.giveScooters[0] || nextMeOwn[nextMeOwn.length - 1] || 'c3';
+    }
+    me.save.coins = Math.max(0, Math.min(999_999_999, (me.save.coins || 0) - trade.wantCoins + trade.giveCoins));
+    me.updatedAt = Date.now();
+
+    trade.status = 'accepted';
+    trade.resolvedAt = Date.now();
+    saveDb(db);
+
+    res.json({ ok: true, trade, saveOverride: me.save });
+  });
+
+  app.post('/api/trades/:id/decline', (req, res) => {
+    const check = getAuthCheck(req);
+    if (!check.account) {
+      res.status(401).json({ error: 'Войди в аккаунт.' });
+      return;
+    }
+    const me = check.account;
+    const trade = db.trades.find((t) => t.id === req.params.id);
+    if (!trade || trade.status !== 'pending') {
+      res.status(404).json({ error: 'Предложение уже закрыто.' });
+      return;
+    }
+    if (trade.toUserId !== me.id && trade.fromUserId !== me.id) {
+      res.status(403).json({ error: 'Нет доступа к этому обмену.' });
+      return;
+    }
+    trade.status = trade.fromUserId === me.id ? 'cancelled' : 'declined';
+    trade.resolvedAt = Date.now();
+    saveDb(db);
+    res.json({ ok: true, trade });
   });
 
   // Ensure /api/* always returns JSON errors (never HTML error pages)

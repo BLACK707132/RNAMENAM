@@ -118,7 +118,7 @@ export function LeaderboardModal({
               <p className="text-xs text-white/60 mt-0.5">
                 {data
                   ? `Игроков в рейтинге: ${data.totalRegistered.toLocaleString('ru-RU')}`
-                  : 'Рейтинг игроков по монетам'}
+                  : 'Рейтинг игроков по блексам'}
               </p>
             </div>
           </div>

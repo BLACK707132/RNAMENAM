@@ -225,7 +225,7 @@ export async function createCustomPromoCode(
   }
   const cleanCoins = Math.floor(amount);
   if (!Number.isFinite(cleanCoins) || cleanCoins < 100 || cleanCoins > MAX_PROMO_COINS) {
-    return { ok: false, error: 'Сумма монет должна быть от 100 до 10 000 000.' };
+    return { ok: false, error: 'Сумма блексов должна быть от 100 до 10 000 000.' };
   }
   const cleanMaxUses =
     Number.isFinite(maxUses) && maxUses > 0 ? Math.min(100_000, Math.floor(maxUses)) : 0;

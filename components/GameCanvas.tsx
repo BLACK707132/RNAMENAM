@@ -3,7 +3,9 @@ import {
   getEffectiveScooterStats,
   getScooter,
   getScooterLight,
+  getScooterPaintKey,
   getScooterUnderglowHex,
+  hasScooterPaint,
   SCOOTERS,
   type AkbId,
   type LightId,
@@ -11,6 +13,7 @@ import {
   type ScooterPaintMap,
   type ScooterSpec,
   type UnderglowId,
+  type VescId,
 } from '../data/scooters';
 import { getHelmet, type HelmetId } from '../data/helmets';
 import { drawStyledRider, getOutfit, type OutfitId } from '../data/outfits';
@@ -236,6 +239,7 @@ interface GameCanvasProps {
   lightId?: LightId;
   underglowId?: UnderglowId;
   akbId?: AkbId;
+  vescId?: VescId;
   hasVesc?: boolean;
   hasSecondMotor?: boolean;
   gasRef: React.MutableRefObject<boolean>;
@@ -246,12 +250,20 @@ interface GameCanvasProps {
   stemFootRef: React.MutableRefObject<boolean>;
   flamingoRef?: React.MutableRefObject<boolean>;
   runTrigger: number;
+  jumpTrigger?: number;
   paused?: boolean;
   onBankCoins: (amount: number) => void;
   onNewBest: (best: number) => void;
   onCrashFinish: (lostCoins: number) => void;
   onCrashStart: () => void;
   onAutoReleaseNoHands?: () => void;
+  onRideStats?: (stats: {
+    bankedCoins: number;
+    wheelieM: number;
+    maxKmh: number;
+    usedFlamingo: boolean;
+    usedStunt: boolean;
+  }) => void;
 }
 
 const BUILDINGS = Array.from({ length: 22 }, (_, i) => ({
@@ -281,6 +293,18 @@ const WIND_LINES = Array.from({ length: 8 }, (_, i) => ({
   len: 32 + (i % 4) * 12,
   speedMult: 1.3 + (i % 3) * 0.25,
 }));
+
+const SIDEWALK_PEDESTRIANS = [
+  { xOffset: 110, dir: 1, speed: 22, coat: '#334155', pants: '#0f172a', skin: '#f1c29b', hair: '#1e1b18', hat: false, bag: true },
+  { xOffset: 360, dir: -1, speed: 19, coat: '#9f1239', pants: '#1e293b', skin: '#e6b48a', hair: '#451a03', hat: true, bag: false },
+  { xOffset: 620, dir: 1, speed: 26, coat: '#0f766e', pants: '#171717', skin: '#f5cfa8', hair: '#78350f', hat: false, bag: false },
+  { xOffset: 890, dir: -1, speed: 24, coat: '#b45309', pants: '#1e293b', skin: '#d89b6e', hair: '#18181b', hat: false, bag: true },
+  { xOffset: 1180, dir: 1, speed: 18, coat: '#1d4ed8', pants: '#111827', skin: '#f1c29b', hair: '#27272a', hat: true, bag: false },
+  { xOffset: 1490, dir: -1, speed: 25, coat: '#3f6212', pants: '#1e293b', skin: '#ecc19c', hair: '#713f12', hat: false, bag: true },
+  { xOffset: 1790, dir: 1, speed: 21, coat: '#6d28d9', pants: '#0f172a', skin: '#f5cfa8', hair: '#18181b', hat: false, bag: false },
+  { xOffset: 2080, dir: -1, speed: 23, coat: '#be185d', pants: '#1e293b', skin: '#e2ae84', hair: '#3b2010', hat: true, bag: false },
+  { xOffset: 2390, dir: 1, speed: 20, coat: '#475569', pants: '#090d16', skin: '#f1c29b', hair: '#18181b', hat: false, bag: true },
+];
 
 const WEATHER_DROPS = Array.from({ length: 76 }, (_, i) => ({
   xFrac: ((i * 173 + 37) % 1000) / 1000,
@@ -314,6 +338,7 @@ export const GameCanvas = memo(function GameCanvas({
   lightId = 'stock',
   underglowId = 'default',
   akbId = 'stock',
+  vescId,
   hasVesc = false,
   hasSecondMotor = false,
   gasRef,
@@ -324,12 +349,14 @@ export const GameCanvas = memo(function GameCanvas({
   stemFootRef,
   flamingoRef,
   runTrigger,
+  jumpTrigger = 0,
   paused = false,
   onBankCoins,
   onNewBest,
   onCrashFinish,
   onCrashStart,
   onAutoReleaseNoHands,
+  onRideStats,
 }: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imagesRef = useRef<Partial<Record<ScooterId, HTMLImageElement>>>({});
@@ -337,6 +364,7 @@ export const GameCanvas = memo(function GameCanvas({
   const rigPaintKeyRef = useRef<Partial<Record<ScooterId, string>>>({});
   const paintedFallbackRef = useRef<Partial<Record<ScooterId, HTMLCanvasElement>>>({});
   const rigOrderRef = useRef<ScooterId[]>([]);
+  const collectGiftAtClientRef = useRef<((clientX: number, clientY: number) => void) | null>(null);
 
   // Keep latest props in refs for 60fps loop without restarting rAF
   const modeRef = useRef<GameMode>(mode);
@@ -354,13 +382,16 @@ export const GameCanvas = memo(function GameCanvas({
   const lightIdRef = useRef<LightId>(lightId);
   const underglowIdRef = useRef<UnderglowId>(underglowId);
   const akbIdRef = useRef<AkbId>(akbId);
+  const vescIdRef = useRef<VescId>(vescId ?? (hasVesc ? 'vesc_pro' : 'stock'));
   const hasVescRef = useRef<boolean>(hasVesc);
   const hasSecondMotorRef = useRef<boolean>(hasSecondMotor);
+  const jumpTriggerRef = useRef<number>(jumpTrigger);
   const onBankCoinsRef = useRef(onBankCoins);
   const onNewBestRef = useRef(onNewBest);
   const onCrashFinishRef = useRef(onCrashFinish);
   const onCrashStartRef = useRef(onCrashStart);
   const onAutoReleaseNoHandsRef = useRef(onAutoReleaseNoHands);
+  const onRideStatsRef = useRef(onRideStats);
 
   modeRef.current = mode;
   pausedRef.current = paused;
@@ -377,13 +408,17 @@ export const GameCanvas = memo(function GameCanvas({
   lightIdRef.current = lightId;
   underglowIdRef.current = underglowId;
   akbIdRef.current = akbId;
-  hasVescRef.current = hasVesc;
+  const resolvedVescId: VescId = vescId ?? (hasVesc ? 'vesc_pro' : 'stock');
+  vescIdRef.current = resolvedVescId;
+  hasVescRef.current = resolvedVescId !== 'stock';
   hasSecondMotorRef.current = hasSecondMotor;
+  jumpTriggerRef.current = jumpTrigger;
   onBankCoinsRef.current = onBankCoins;
   onNewBestRef.current = onNewBest;
   onCrashFinishRef.current = onCrashFinish;
   onCrashStartRef.current = onCrashStart;
   onAutoReleaseNoHandsRef.current = onAutoReleaseNoHands;
+  onRideStatsRef.current = onRideStats;
 
   // Mutable simulation state
   const simRef = useRef({
@@ -398,6 +433,44 @@ export const GameCanvas = memo(function GameCanvas({
     pend: 0,
     lost: 0,
     wheelieM: 0,
+    runDistM: 0,
+    nextTrainDistM: 45,
+    nextGiftDistM: 1000,
+    gift: {
+      active: false,
+      x: 0,
+      bobPhase: 0,
+      milestoneM: 1000,
+    },
+    jumpY: 0,
+    jumpVy: 0,
+    jumpTime: 0,
+    lastJumpTrigger: jumpTrigger,
+    train: {
+      active: false,
+      x: 0,
+      dir: -1 as 1 | -1,
+      speed: 260,
+      cars: 5,
+      kind: 'metro' as 'metro' | 'express',
+    },
+    winterTree: {
+      active: false,
+      x: 0,
+      variant: 0,
+    },
+    winterTreeTimer: 2.2,
+    santa: {
+      active: false,
+      x: 0,
+      yFrac: 0.14,
+      dir: -1 as 1 | -1,
+      speed: 62,
+    },
+    santaTimer: 3.5,
+    runPeakKmh: 0,
+    runUsedFlamingo: false,
+    runUsedStunt: false,
     off: 0,
     rearSpin: 0,
     frontSpin: 0,
@@ -448,7 +521,7 @@ export const GameCanvas = memo(function GameCanvas({
 
   const activePaint = paints[scooterId];
   const scForKey = getScooter(scooterId);
-  const activePaintKey = `${scooterId}:${activePaint?.primary ?? ''}:${activePaint?.secondary ?? ''}:${scForKey.skipCyanLed ? underglowId : ''}`;
+  const activePaintKey = `${scooterId}:${getScooterPaintKey(activePaint)}:${scForKey.skipCyanLed ? underglowId : ''}`;
 
   // Lazily load & cache scooter sprites globally while keeping a 2-slot LRU wheel rig cache
   useEffect(() => {
@@ -462,7 +535,7 @@ export const GameCanvas = memo(function GameCanvas({
           ? null
           : getScooterUnderglowHex(sc, underglowId)
       : undefined;
-    const paintKey = `${sc.id}:${paint?.primary ?? ''}:${paint?.secondary ?? ''}:${sc.skipCyanLed ? underglowId : ''}`;
+    const paintKey = `${sc.id}:${getScooterPaintKey(paint)}:${sc.skipCyanLed ? underglowId : ''}`;
 
     const storeRig = (id: ScooterId, rig: PreparedScooterRig | null) => {
       if (cancelled || !rig) return;
@@ -510,7 +583,7 @@ export const GameCanvas = memo(function GameCanvas({
         if (cancelled) return;
         const rig = prepareScooterWheelRig(sc.id, img, paint, f3UnderglowOverride);
         storeRig(sc.id, rig);
-        if (!rig && (paint?.primary || paint?.secondary || f3UnderglowOverride !== undefined)) {
+        if (!rig && (hasScooterPaint(paint) || f3UnderglowOverride !== undefined)) {
           const fb = renderPaintedScooterCanvas(img, sc.id, paint, undefined, f3UnderglowOverride);
           if (fb) paintedFallbackRef.current[sc.id] = fb;
         } else {
@@ -552,6 +625,25 @@ export const GameCanvas = memo(function GameCanvas({
       sim.pend = 0;
       sim.lost = 0;
       sim.wheelieM = 0;
+      sim.runDistM = 0;
+      sim.nextTrainDistM = 45;
+      sim.nextGiftDistM = 1000;
+      sim.gift.active = false;
+      sim.gift.x = 0;
+      sim.gift.bobPhase = 0;
+      sim.gift.milestoneM = 1000;
+      sim.jumpY = 0;
+      sim.jumpVy = 0;
+      sim.jumpTime = 0;
+      sim.lastJumpTrigger = jumpTriggerRef.current;
+      sim.train.active = false;
+      sim.winterTree.active = false;
+      sim.winterTreeTimer = 2.0;
+      sim.santa.active = false;
+      sim.santaTimer = 3.2;
+      sim.runPeakKmh = 0;
+      sim.runUsedFlamingo = false;
+      sim.runUsedStunt = false;
       sim.oh = 0;
       sim.ohTime = 0;
       sim.nh = 0;
@@ -585,6 +677,25 @@ export const GameCanvas = memo(function GameCanvas({
       sim.w = 0;
       sim.pend = 0;
       sim.wheelieM = 0;
+      sim.runDistM = 0;
+      sim.nextTrainDistM = 45;
+      sim.nextGiftDistM = 1000;
+      sim.gift.active = false;
+      sim.gift.x = 0;
+      sim.gift.bobPhase = 0;
+      sim.gift.milestoneM = 1000;
+      sim.jumpY = 0;
+      sim.jumpVy = 0;
+      sim.jumpTime = 0;
+      sim.lastJumpTrigger = jumpTriggerRef.current;
+      sim.train.active = false;
+      sim.winterTree.active = false;
+      sim.winterTreeTimer = 2.2;
+      sim.santa.active = false;
+      sim.santaTimer = 3.5;
+      sim.runPeakKmh = 0;
+      sim.runUsedFlamingo = false;
+      sim.runUsedStunt = false;
       sim.oh = 0;
       sim.ohTime = 0;
       sim.nh = 0;
@@ -671,6 +782,68 @@ export const GameCanvas = memo(function GameCanvas({
       return { ry, scScale, pivotX, targetPivotX, isPortrait };
     };
 
+    const rollGiftReward = (): number => {
+      const t = Math.pow(Math.random(), 1.35);
+      const reward = 700 + Math.round((t * (20000 - 700)) / 50) * 50;
+      return Math.max(700, Math.min(20000, reward));
+    };
+
+    const emitGiftConfetti = (x: number, y: number) => {
+      const sim = simRef.current;
+      const u = sim.u;
+      const palette = ['#ffd34d', '#ff4d6d', '#38bdf8', '#6dff8a', '#ffffff', '#ff991a'];
+      for (let i = 0; i < 24; i++) {
+        const ang = -Math.PI * (0.12 + Math.random() * 0.76);
+        const speed = (130 + Math.random() * 240) * u;
+        sim.sparks.push({
+          x: x + (Math.random() - 0.5) * 20 * u,
+          y: y - Math.random() * 14 * u,
+          vx: Math.cos(ang) * speed,
+          vy: Math.sin(ang) * speed - 40 * u,
+          life: 0.45 + Math.random() * 0.42,
+          maxLife: 0.87,
+          color: palette[i % palette.length],
+        });
+      }
+    };
+
+    const collectRoadGift = () => {
+      const sim = simRef.current;
+      if (!sim.gift.active || modeRef.current !== 'play') return;
+      const { ry, scScale } = getCamera();
+      const gx = sim.gift.x;
+      sim.gift.active = false;
+      const reward = rollGiftReward();
+      onBankCoinsRef.current(reward);
+      sound.playCoinBank(reward);
+      emitGiftConfetti(gx, ry - 16 * scScale);
+      sim.shake = Math.max(sim.shake, 2.2 * sim.u);
+      sim.msgs.push({
+        t: `🎁 +${reward.toLocaleString('ru-RU')} блексов!`,
+        l: 1.85,
+        color: '#ffd34d',
+      });
+    };
+
+    collectGiftAtClientRef.current = (clientX: number, clientY: number) => {
+      const sim = simRef.current;
+      if (modeRef.current !== 'play' || pausedRef.current || !sim.gift.active) return;
+      const rect = cv.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const px = ((clientX - rect.left) * cv.width) / rect.width;
+      const py = ((clientY - rect.top) * cv.height) / rect.height;
+      const { ry, pivotX: basePivotX, scScale } = getCamera();
+      const sf = Math.max(0, Math.min(1, (sim.kmh - 28) / 86));
+      const hs = Math.max(0, Math.min(1, (sim.kmh - 95) / 115));
+      const speedZoom = 1 - sf * 0.026 - hs * 0.032;
+      const gx = basePivotX + (sim.gift.x - basePivotX) * speedZoom;
+      const gy = ry - 18 * scScale * speedZoom;
+      const hitR = 72 * Math.max(sim.u, scScale);
+      if (Math.hypot(px - gx, py - gy) <= hitR) {
+        collectRoadGift();
+      }
+    };
+
     let rafId = 0;
     let lastTime = 0;
 
@@ -685,7 +858,9 @@ export const GameCanvas = memo(function GameCanvas({
       const frontY = wheelCfg ? wheelCfg.front.cy : s.frontY;
       const imgX = -rearX * drawW;
       const imgY = -rearY * drawH;
-      const wheelBottom = wheelCfg ? wheelCfg.rear.rH * drawH : (s.bottomY - s.rearY) * drawH;
+      const wheelBottom = wheelCfg
+        ? wheelCfg.rear.rH * (wheelCfg.rear.drawScale ?? 1) * drawH
+        : (s.bottomY - s.rearY) * drawH;
       const frontWheelX = imgX + frontX * drawW;
       const frontWheelY = (frontY - rearY) * drawH;
       const deckY = imgY + s.deckY * drawH;
@@ -738,7 +913,8 @@ export const GameCanvas = memo(function GameCanvas({
       noHands = 0,
       nhTime = 0,
       suspDip = 0,
-      flamingo = 0
+      flamingo = 0,
+      jumpAir = 0
     ): RiderPose => {
       // Smooth Wheelie Life style ease & natural sweeping arm/leg arcs
       const nh = Math.max(0, Math.min(1, noHands));
@@ -751,6 +927,7 @@ export const GameCanvas = memo(function GameCanvas({
       const stEase = st * st * (3 - 2 * st);
       const fl = s.seated ? Math.max(0, Math.min(1, flamingo)) : 0;
       const flEase = fl * fl * (3 - 2 * fl);
+      const jt = Math.max(0, Math.min(1, jumpAir));
       const swingArc = Math.sin(ohEase * Math.PI);
       const nhArc = Math.sin(nhEase * Math.PI);
       const liftArc = Math.sin(stEase * Math.PI);
@@ -762,15 +939,15 @@ export const GameCanvas = memo(function GameCanvas({
       const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
       if (s.seated) {
-        // Seated moto / One-Knee on seat / Both Legs on Steering Column / Flamingo (standing 1-peg) / No-Hander
+        // Seated moto / One-Knee on seat / Both Legs on Steering Column / Flamingo (BOTH feet standing on the seat!) / No-Hander
         const baseSeatedHipX = m.seatX - ohEase * 4 - nhEase * 6 + knEase * 4 - stEase * 7;
-        const baseSeatedHipY = m.seatY - 5 - knEase * 27 - stEase * 3;
-        const flHipX = m.backFootX + 2 - ohEase * 4 - nhEase * 6;
-        const flHipY = m.seatY - 19;
+        const baseSeatedHipY = m.seatY - 5 - knEase * 27 - stEase * 3 - jt * 6;
+        const flHipX = m.seatX - 6 - ohEase * 3 - nhEase * 5;
+        const flHipY = m.seatY - 52 - jt * 6;
         const hipX = lerp(baseSeatedHipX, flHipX, flEase);
         const hipY = lerp(baseSeatedHipY, flHipY, flEase);
         const baseKneeX = hipX + (m.frontFootX - hipX) * 0.72 + 13;
-        const baseKneeY = m.seatY - 5 + (m.deckY - (m.seatY - 5)) * 0.36;
+        const baseKneeY = m.seatY - 5 + (m.deckY - (m.seatY - 5)) * 0.36 - jt * 10;
 
         // Steering column anchor (BOTH feet planted high on steering column / bar clamp, staggered for 3D clarity)
         const stemBaseX = m.frontWheelX - 10;
@@ -781,20 +958,20 @@ export const GameCanvas = memo(function GameCanvas({
         const backStemFootY = stemFootY - 8.5;
 
         const knBackKneeX = lerp(baseKneeX, m.backFootX + 10, knEase);
-        const knBackKneeY = lerp(baseKneeY + 2, m.deckY - 38, knEase);
+        const knBackKneeY = lerp(baseKneeY + 2, m.deckY - 38 - jt * 8, knEase);
         const knBackFootX = lerp(m.frontFootX, m.backFootX - 6, knEase);
-        const knBackFootY = m.deckY - 2;
+        const knBackFootY = m.deckY - 2 - jt * 9;
 
         const stBackKneeX = lerp(knBackKneeX, lerp(hipX, backStemFootX, 0.52) + 11, stEase);
         const stBackKneeY = lerp(knBackKneeY, backStemFootY - 15, stEase);
         const stBackFootX = lerp(knBackFootX, backStemFootX, stEase) - liftArc * 4;
         const stBackFootY = lerp(knBackFootY, backStemFootY, stEase) - liftArc * 11;
 
-        // Flamingo back leg stands tall on the rear footpeg while front leg tucks high like a flamingo!
-        const flBackFootX = m.backFootX;
-        const flBackFootY = m.deckY - 2;
-        const flBackKneeX = m.backFootX + 7;
-        const flBackKneeY = (flHipY + flBackFootY) * 0.52;
+        // Flamingo: BOTH feet planted firmly ON TOP of the seat with naturally bent, clearly separated knees!
+        const flBackFootX = m.seatX - 20;
+        const flBackFootY = m.seatY - 3.5 - jt * 8;
+        const flBackKneeX = flHipX + 5;
+        const flBackKneeY = m.seatY - 29 - jt * 10;
 
         const backKneeX = lerp(stBackKneeX, flBackKneeX, flEase);
         const backKneeY = lerp(stBackKneeY, flBackKneeY, flEase);
@@ -802,30 +979,39 @@ export const GameCanvas = memo(function GameCanvas({
         const backFootY = lerp(stBackFootY, flBackFootY, flEase);
 
         const knFrontKneeX = lerp(baseKneeX, m.seatX + 12, knEase);
-        const knFrontKneeY = lerp(baseKneeY + 2, m.seatY - 5, knEase);
+        const knFrontKneeY = lerp(baseKneeY + 2, m.seatY - 5 - jt * 8, knEase);
         const knFrontFootX = lerp(m.frontFootX, m.seatX - 22, knEase);
-        const knFrontFootY = lerp(m.deckY - 2, m.seatY - 10, knEase);
+        const knFrontFootY = lerp(m.deckY - 2 - jt * 9, m.seatY - 10 - jt * 8, knEase);
 
         const stFrontKneeX = lerp(knFrontKneeX, lerp(hipX, stemFootX, 0.48) + 5, stEase);
         const stFrontKneeY = lerp(knFrontKneeY, stemFootY - 12, stEase);
         const stFrontFootX = lerp(knFrontFootX, stemFootX, stEase) - liftArc * 5;
         const stFrontFootY = lerp(knFrontFootY, stemFootY, stEase) - liftArc * 10;
 
-        const flFrontKneeX = flHipX + 25;
-        const flFrontKneeY = flHipY - 12;
-        const flFrontFootX = flFrontKneeX - 19;
-        const flFrontFootY = flFrontKneeY + 22;
+        const flFrontFootX = m.seatX + 11;
+        const flFrontFootY = m.seatY - 3.5 - jt * 8;
+        const flFrontKneeX = flHipX + 31;
+        const flFrontKneeY = m.seatY - 25 - jt * 10;
 
         const frontKneeX = lerp(stFrontKneeX, flFrontKneeX, flEase);
         const frontKneeY = lerp(stFrontKneeY, flFrontKneeY, flEase);
         const frontFootX = lerp(stFrontFootX, flFrontFootX, flEase);
         const frontFootY = lerp(stFrontFootY, flFrontFootY, flEase);
 
-        // Upright/laid-back torso lean while riding one-handed, no-handed, flamingo, or both legs on steering column
-        const shoulderX =
-          hipX + 17 + leanDeg * 0.16 - ohEase * 13 - nhEase * 18 - knEase * 2 - stEase * 6 + flEase * 3;
-        const shoulderY =
-          Math.min(hipY - 56, m.gripY + 2 - knEase * 16 + flEase * 2) + ohEase * 2 - nhEase * 4 + stEase * 2;
+        // Upright/athletic lean while standing on seat with bent knees (Flamingo), one-handed, no-handed, or legs on steering column
+        const baseShoulderX =
+          hipX + 17 + leanDeg * 0.16 - ohEase * 13 - nhEase * 18 - knEase * 2 - stEase * 6 + jt * 3;
+        const flShoulderX =
+          Math.max(flHipX + 24, Math.min(flHipX + 38, m.gripX - 36)) +
+          leanDeg * 0.12 -
+          ohEase * 10 -
+          nhEase * 16;
+        const shoulderX = lerp(baseShoulderX, flShoulderX, flEase);
+
+        const baseShoulderY =
+          Math.min(hipY - 56, m.gripY + 2 - knEase * 16) + ohEase * 2 - nhEase * 4 + stEase * 2 - jt * 3;
+        const flShoulderY = flHipY - 44 + ohEase * 2 - nhEase * 4 - jt * 3;
+        const shoulderY = lerp(baseShoulderY, flShoulderY, flEase);
         const headX = shoulderX + 5 - ohEase * 2 - nhEase * 3 - stEase * 2 + flEase;
         const headY = shoulderY - 26;
 
@@ -880,7 +1066,7 @@ export const GameCanvas = memo(function GameCanvas({
             x: lerp(fHandAfterOhX, nhFrontHandX, nhEase) + nhArc * 6,
             y: lerp(fHandAfterOhY, nhFrontHandY, nhEase) + nhArc * 10,
           },
-          frontFootAngle: stEase > 0.01 || flEase > 0.01 ? -0.52 * stEase + 0.62 * flEase : undefined,
+          frontFootAngle: stEase > 0.01 ? -0.52 * stEase : undefined,
           backFootAngle: stEase > 0.01 ? -0.58 * stEase : undefined,
           hideBackLeg: knEase < 0.03 && stEase < 0.03 && flEase < 0.03,
         };
@@ -893,10 +1079,10 @@ export const GameCanvas = memo(function GameCanvas({
         ohEase * 5 -
         nhEase * 7 -
         stEase * 4;
-      const standHipY = m.deckY - stemH * 0.59 + dip + ohEase * 2 + stEase * 2;
+      const standHipY = m.deckY - stemH * 0.59 + dip + ohEase * 2 + stEase * 2 - jt * 6;
       // Dropping onto one knee: hips drop lower over the rear deck while torso stays upright
       const hipX = lerp(standHipX, m.backFootX + 4 - ohEase * 4 - nhEase * 5, knEase);
-      const hipY = lerp(standHipY, m.deckY - stemH * 0.34 + dip * 0.6 + ohEase * 2, knEase);
+      const hipY = lerp(standHipY, m.deckY - stemH * 0.34 + dip * 0.6 + ohEase * 2 - jt * 5, knEase);
 
       // Classic standing-scooter «рулевая»: back foot stays planted on rear kicktail/bugel, front foot lifts onto steering column!
       const stemBaseX = m.frontWheelX - 14;
@@ -904,25 +1090,33 @@ export const GameCanvas = memo(function GameCanvas({
       const stemFootX = lerp(m.gripX, stemBaseX, 0.38) + 1;
       const stemFootY = lerp(m.gripY, stemBaseY, 0.38);
 
-      // Back leg stands firmly on rear fender kicktail or rear wheelie bugel (G2 Pro)
+      // Back leg stands firmly on rear fender kicktail or rear wheelie bugel (G2 Pro), tucks cleanly mid-jump
       const backFootX = lerp(m.backFootX, m.backFootX - 6, knEase) - stEase * 2;
-      const backFootY = lerp(m.backFootY, m.deckY - 4.8, knEase);
+      const backFootY = lerp(m.backFootY, m.deckY - 4.8, knEase) - jt * 8;
       const backKneeX = lerp(
-        m.backFootX + 10 + dip * 0.45 - ohEase * 2 - stEase * 3,
+        m.backFootX + 10 + dip * 0.45 - ohEase * 2 - stEase * 3 + jt * 6,
         m.backFootX + 14,
         knEase
       );
       const backKneeY = lerp(
-        backFootY - stemH * 0.28 + dip * 0.55 + stEase * 2,
-        m.deckY - stemH * 0.25 + dip * 0.4,
+        backFootY - stemH * 0.28 + dip * 0.55 + stEase * 2 - jt * 10,
+        m.deckY - stemH * 0.25 + dip * 0.4 - jt * 8,
         knEase
       );
 
       // Front leg: stands cleanly on deck ahead of rear foot, one-knee on deck, or lifted onto steering column
-      const knFrontKneeX = lerp(m.frontFootX + 6 + dip * 0.55 - ohEase * 2, m.frontFootX + 1, knEase);
-      const knFrontKneeY = lerp(m.deckY - stemH * 0.29 + dip * 0.6, m.deckY - 6, knEase);
+      const knFrontKneeX = lerp(
+        m.frontFootX + 6 + dip * 0.55 - ohEase * 2 + jt * 5,
+        m.frontFootX + 1,
+        knEase
+      );
+      const knFrontKneeY = lerp(
+        m.deckY - stemH * 0.29 + dip * 0.6 - jt * 11,
+        m.deckY - 6 - jt * 8,
+        knEase
+      );
       const knFrontFootX = lerp(m.frontFootX, m.backFootX + 4, knEase);
-      const knFrontFootY = lerp(m.deckY - 4.8, m.deckY - 13, knEase);
+      const knFrontFootY = lerp(m.deckY - 4.8 - jt * 8, m.deckY - 13 - jt * 7, knEase);
 
       const frontKneeX = lerp(knFrontKneeX, lerp(hipX, stemFootX, 0.5) + 7, stEase);
       const frontKneeY = lerp(knFrontKneeY, Math.min(hipY - 2, stemFootY - 11), stEase);
@@ -931,13 +1125,13 @@ export const GameCanvas = memo(function GameCanvas({
 
       // Classic Wheelie Life laid-back balance-point torso lean (extra open chest during No-Hander)
       const shoulderX = lerp(
-        standHipX + 11 + leanDeg * 0.14 - ohEase * 15 - nhEase * 17 - stEase * 3,
+        standHipX + 11 + leanDeg * 0.14 - ohEase * 15 - nhEase * 17 - stEase * 3 + jt * 2,
         hipX + 14 + leanDeg * 0.12 - ohEase * 12 - nhEase * 15,
         knEase
       );
       const shoulderY = lerp(
-        m.deckY - stemH * 1.03 + dip * 0.82 + ohEase * 3 - nhEase * 4 + stEase * 2,
-        m.deckY - stemH * 0.82 + dip * 0.55 + ohEase * 3 - nhEase * 4,
+        m.deckY - stemH * 1.03 + dip * 0.82 + ohEase * 3 - nhEase * 4 + stEase * 2 - jt * 3,
+        m.deckY - stemH * 0.82 + dip * 0.55 + ohEase * 3 - nhEase * 4 - jt * 3,
         knEase
       );
       const headX = shoulderX + 4 - ohEase * 2.5 - nhEase * 3 - stEase * 1;
@@ -1013,7 +1207,8 @@ export const GameCanvas = memo(function GameCanvas({
       noHands = 0,
       nhTime = 0,
       suspDip = 0,
-      flamingo = 0
+      flamingo = 0,
+      jumpAir = 0
     ) => {
       const leanDeg = Math.min(25, wheelieAngle * 0.35);
       const p = getRiderPose(
@@ -1027,7 +1222,8 @@ export const GameCanvas = memo(function GameCanvas({
         noHands,
         nhTime,
         suspDip,
-        flamingo
+        flamingo,
+        jumpAir
       );
       const kn = Math.max(0, Math.min(1, knee));
       const knEase = kn * kn * (3 - 2 * kn);
@@ -1104,6 +1300,11 @@ export const GameCanvas = memo(function GameCanvas({
         y: pivotY + (pt.x * sinR + pt.y * cosR) * scScale,
       });
 
+      const toRiderWorld = (pt: Pt): Pt => ({
+        x: pivotX + (pt.x * cosR - pt.y * sinR) * scScale,
+        y: pivotY + (pt.x * sinR + pt.y * cosR) * scScale - sim.jumpY * scScale,
+      });
+
       const pose = getRiderPose(
         s,
         m,
@@ -1115,20 +1316,21 @@ export const GameCanvas = memo(function GameCanvas({
         sim.nh,
         sim.nhTime,
         0,
-        sim.flamingo
+        sim.flamingo,
+        Math.min(1, sim.jumpY / 62)
       );
       const pts: Pt[] = [
-        toWorld(pose.hip),        // 0
-        toWorld(pose.shoulder),   // 1
-        toWorld(pose.head),       // 2
-        toWorld(pose.backKnee),   // 3
-        toWorld(pose.backFoot),   // 4
-        toWorld(pose.frontKnee),  // 5
-        toWorld(pose.frontFoot),  // 6
-        toWorld(pose.backElbow),  // 7
-        toWorld(pose.backHand),   // 8
-        toWorld(pose.frontElbow), // 9
-        toWorld(pose.frontHand),  // 10
+        toRiderWorld(pose.hip),        // 0
+        toRiderWorld(pose.shoulder),   // 1
+        toRiderWorld(pose.head),       // 2
+        toRiderWorld(pose.backKnee),   // 3
+        toRiderWorld(pose.backFoot),   // 4
+        toRiderWorld(pose.frontKnee),  // 5
+        toRiderWorld(pose.frontFoot),  // 6
+        toRiderWorld(pose.backElbow),  // 7
+        toRiderWorld(pose.backHand),   // 8
+        toRiderWorld(pose.frontElbow), // 9
+        toRiderWorld(pose.frontHand),  // 10
       ];
 
       const invMasses = [0.45, 0.52, 0.72, 1.0, 1.25, 1.0, 1.25, 1.2, 1.45, 1.2, 1.45];
@@ -1329,7 +1531,7 @@ export const GameCanvas = memo(function GameCanvas({
 
       // Locked damped suspension compression: wheels stay 100% round & concentric with swingarms!
       const isCrashRender = !withRider || modeRef.current === 'crash';
-      const groundWeight = isCrashRender ? 0 : Math.max(0, Math.min(1, 1 - sim.a / 3.5));
+      const groundWeight = isCrashRender ? 0 : Math.max(0, Math.min(1, 1 - sim.a / 6.5));
       const rearDrop = isCrashRender ? 0 : Math.max(-1.0, Math.min(2.0, sim.rearSusp * 0.4));
       const frontTargetDrop = isCrashRender ? 0 : Math.max(-1.0, Math.min(2.4, sim.frontSusp * 0.4));
       const frontDrop = rearDrop + (frontTargetDrop - rearDrop) * groundWeight;
@@ -1393,11 +1595,17 @@ export const GameCanvas = memo(function GameCanvas({
         ctx.restore();
       }
 
-      // Draw rider standing/kneeling on the scooter deck & holding handlebars (riding the suspended chassis!)
+      // Draw rider jumping UP off the deck/seat (scooter stays rolling on the asphalt!)
       if (withRider) {
+        const jumpAirNorm = isCrashRender ? 0 : Math.min(1, sim.jumpY / 62);
+        const jumpLiftY = isCrashRender ? 0 : sim.jumpY;
+        const liftRad = ((-wheelieAngle + (isCrashRender ? 0 : sim.burnout * 1.8)) * Math.PI) / 180;
         ctx.save();
         ctx.translate(0, rearDrop);
         if (suspPitch !== 0) ctx.rotate(suspPitch);
+        if (jumpLiftY > 0.01) {
+          ctx.translate(-jumpLiftY * Math.sin(liftRad), -jumpLiftY * Math.cos(liftRad));
+        }
         drawRider(
           s,
           m,
@@ -1409,7 +1617,8 @@ export const GameCanvas = memo(function GameCanvas({
           sim.nh,
           sim.nhTime,
           riderDip,
-          sim.flamingo
+          sim.flamingo,
+          jumpAirNorm
         );
         ctx.restore();
       }
@@ -1438,20 +1647,28 @@ export const GameCanvas = memo(function GameCanvas({
       sim.burnout += ((isBurnout ? 1 : 0) - sim.burnout) * Math.min(1, dt * (isBurnout ? 7.5 : 5.5));
       if (sim.burnout < 0.005) sim.burnout = 0;
 
+      const activeVescId = vescIdRef.current;
       const effStats = getEffectiveScooterStats(
         s,
-        hasVescRef.current,
+        activeVescId,
         hasSecondMotorRef.current,
         akbIdRef.current
       );
-      const hasVesc = hasVescRef.current;
+      const hasVesc = activeVescId !== 'stock';
       const hasSecondMotor = hasSecondMotorRef.current;
-      const vescLaunch = hasVesc ? 1.38 : 1.0;
-      const motorLaunch = hasSecondMotor ? 1.72 : 1.0;
+      const vescLaunch =
+        activeVescId === 'vesc_race'
+          ? 1.22
+          : activeVescId === 'vesc_pro'
+            ? 1.14
+            : activeVescId === 'vesc_street'
+              ? 1.08
+              : 1.0;
+      const motorLaunch = hasSecondMotor ? 1.24 : 1.0;
       const launchMult = vescLaunch * motorLaunch;
       const lowRatio = Math.max(0, 1 - sim.kmh / Math.max(48, effStats.maxKmh * 0.62));
 
-      // Smooth VESC + 2nd Motor launch impulse ("резкий подрыв с места") without double-tap stutter
+      // Smooth controlled VESC + 2nd Motor launch impulse without abrupt acceleration spikes
       sim.launchCooldown = Math.max(0, sim.launchCooldown - dt);
       const activeDrive = curMode === 'play' && throttleOn && !brkOn && !nhActive;
       const justHitGas = activeDrive && (!sim.prevThrottle || sim.wasBurnout);
@@ -1461,19 +1678,19 @@ export const GameCanvas = memo(function GameCanvas({
         const hasUpgrades = hasVesc || hasSecondMotor;
         if (allowBigLaunch && (hasUpgrades || sim.wasBurnout || sim.kmh < 22)) {
           sim.launchCooldown = 0.85;
-          const burnoutMult = sim.wasBurnout ? 1.3 : 1.0;
+          const burnoutMult = sim.wasBurnout ? 1.18 : 1.0;
           const surgePeak = Math.min(
-            1.45,
-            (hasUpgrades ? 0.64 : 0.28) *
+            0.68,
+            (hasUpgrades ? 0.30 : 0.14) *
               (0.45 + 0.55 * speedHeadroom) *
-              Math.min(2.05, launchMult) *
+              Math.min(1.45, launchMult) *
               burnoutMult
           );
           sim.launchSurge = Math.max(sim.launchSurge, surgePeak);
 
           if (sim.a < 18) {
-            const popMult = hasVesc && hasSecondMotor ? 1.3 : hasSecondMotor ? 1.18 : hasVesc ? 1.1 : 0.85;
-            sim.w += (4.5 + 6.5 * popMult) * (sim.a < 6 ? 1.1 : 0.65);
+            const popMult = hasVesc && hasSecondMotor ? 1.18 : hasSecondMotor ? 1.1 : hasVesc ? 1.05 : 0.85;
+            sim.w += (2.4 + 3.2 * popMult) * (sim.a < 6 ? 0.9 : 0.55);
           }
 
           if (hasUpgrades || sim.wasBurnout) {
@@ -1539,7 +1756,7 @@ export const GameCanvas = memo(function GameCanvas({
             : Math.round(Math.min(48, effStats.maxKmh * 0.36));
       const launchRateBonus =
         throttleOn && !brkOn
-          ? (lowRatio * 1.65 + sim.launchSurge * 2.2) * effStats.power * launchMult
+          ? (lowRatio * 0.55 + sim.launchSurge * 0.75) * effStats.power * launchMult
           : 0;
       const kmhRate =
         curMode === 'crash'
@@ -1551,13 +1768,13 @@ export const GameCanvas = memo(function GameCanvas({
               : nhActive
                 ? 0.24
                 : throttleOn
-                  ? 1.4 + effStats.power * 0.65 + launchRateBonus
-                  : 0.78;
+                  ? 0.72 + effStats.power * 0.36 + launchRateBonus
+                  : 0.65;
       sim.kmh += (targetKmh - sim.kmh) * Math.min(1, dt * kmhRate);
       if (curMode === 'play' && throttleOn && !brkOn && !nhActive && (lowRatio > 0.06 || sim.launchSurge > 0.05)) {
         sim.kmh = Math.min(
           effStats.maxKmh,
-          sim.kmh + dt * 42 * effStats.power * launchMult * (lowRatio + 0.55 * sim.launchSurge)
+          sim.kmh + dt * 14 * effStats.power * launchMult * (lowRatio + 0.4 * sim.launchSurge)
         );
       }
       if (curMode === 'play' && nhActive && sim.kmh > prevKmh) {
@@ -1595,6 +1812,118 @@ export const GameCanvas = memo(function GameCanvas({
       sim.spd += (targetSpd - sim.spd) * Math.min(1, dt * spdRate);
       if (sim.spd < 0.8 && targetSpd === 0) sim.spd = 0;
       sim.off += (sim.spd * dt * sim.u) / 1.38;
+      if (curMode === 'play') {
+        sim.runDistM += (sim.kmh / 3.6) * dt;
+        if (sim.runDistM >= sim.nextTrainDistM && !sim.train.active) {
+          const isExpress = Math.random() < 0.42;
+          const cars = isExpress ? 6 : 5;
+          const dir: 1 | -1 = Math.random() < 0.5 ? -1 : 1;
+          const trainLen = (112 + cars * 98) * sim.u;
+          sim.train = {
+            active: true,
+            x: dir === -1 ? sim.W + 120 * sim.u : -trainLen - 120 * sim.u,
+            dir,
+            speed: isExpress ? 360 : 250,
+            cars,
+            kind: isExpress ? 'express' : 'metro',
+          };
+          sim.nextTrainDistM = sim.runDistM + 320 + Math.random() * 240;
+        }
+      }
+      if (sim.train.active) {
+        const trainLen = (112 + sim.train.cars * 98) * sim.u;
+        // Move train relative to camera parallax (bridge parallax 0.34)
+        sim.train.x +=
+          sim.train.dir * sim.train.speed * sim.u * dt -
+          ((sim.spd * dt * sim.u) / 1.38) * 0.34;
+        if (
+          (sim.train.dir === -1 && sim.train.x < -trainLen - 180 * sim.u) ||
+          (sim.train.dir === 1 && sim.train.x > sim.W + 180 * sim.u)
+        ) {
+          sim.train.active = false;
+        }
+      }
+
+      // Winter city magic: Santa flying across the top sky + random decorated Christmas trees on sidewalk
+      if (mapIdRef.current === 'winter' && (curMode === 'play' || curMode === 'menu')) {
+        if (!sim.santa.active) {
+          sim.santaTimer -= dt;
+          if (sim.santaTimer <= 0) {
+            const dir: 1 | -1 = Math.random() < 0.5 ? -1 : 1;
+            sim.santa = {
+              active: true,
+              x: dir === -1 ? sim.W + 170 * sim.u : -240 * sim.u,
+              yFrac: 0.11 + Math.random() * 0.08,
+              dir,
+              speed: 58 + Math.random() * 26,
+            };
+            sim.santaTimer = 7 + Math.random() * 7;
+          }
+        } else {
+          sim.santa.x += sim.santa.dir * sim.santa.speed * sim.u * dt;
+          if (
+            (sim.santa.dir === -1 && sim.santa.x < -290 * sim.u) ||
+            (sim.santa.dir === 1 && sim.santa.x > sim.W + 290 * sim.u)
+          ) {
+            sim.santa.active = false;
+          }
+        }
+
+        if (!sim.winterTree.active) {
+          sim.winterTreeTimer -= dt;
+          if (sim.winterTreeTimer <= 0) {
+            sim.winterTree = {
+              active: true,
+              x: sim.W + 95 * sim.u,
+              variant: Math.floor(Math.random() * 3),
+            };
+            sim.winterTreeTimer = 3.2 + Math.random() * 4.5;
+          }
+        } else {
+          sim.winterTree.x -= ((sim.spd * dt * sim.u) / 1.38) * 0.56;
+          if (sim.winterTree.x < -120 * sim.u) {
+            sim.winterTree.active = false;
+          }
+        }
+      } else {
+        sim.santa.active = false;
+        sim.winterTree.active = false;
+      }
+
+      // Road gift box spawn at 1,000m (and every 1,000m milestone thereafter)
+      if (curMode === 'play') {
+        if (sim.runDistM >= sim.nextGiftDistM - 16 && !sim.gift.active) {
+          sim.gift = {
+            active: true,
+            x: sim.W + 56 * sim.u,
+            bobPhase: 0,
+            milestoneM: sim.nextGiftDistM,
+          };
+          sim.nextGiftDistM += 1000;
+        }
+        if (sim.gift.active) {
+          const roadDx = (sim.spd * dt * sim.u) / 1.38;
+          sim.gift.x -= roadDx;
+          sim.gift.bobPhase += dt * 4.2;
+
+          const mGift = getMetrics(s);
+          const { pivotX: basePxGift, scScale: scGift } = getCamera();
+          const pxGift = basePxGift + sim.thrustShift;
+          const wheelLiftCos = Math.max(0.18, Math.cos((Math.min(82, sim.a) * Math.PI) / 180));
+          const frontTireX = pxGift + mGift.frontWheelX * scGift * wheelLiftCos;
+          if (
+            sim.jumpY < 165 &&
+            sim.gift.x <= frontTireX + 32 * scGift &&
+            sim.gift.x >= pxGift - 42 * scGift
+          ) {
+            collectRoadGift();
+          } else if (sim.gift.x < -110 * sim.u) {
+            sim.gift.active = false;
+          }
+        }
+      } else if (sim.gift.active) {
+        sim.gift.active = false;
+      }
 
       // Exact angular velocity per wheel clamped below Nyquist aliasing threshold (60-deg spoke symmetry)
       const mWheel = getMetrics(s);
@@ -1618,7 +1947,11 @@ export const GameCanvas = memo(function GameCanvas({
       // Clamp per-frame angle step <= 0.34 rad so 60-deg symmetrical hubs never stroboscopically freeze!
       sim.rearSpin = (sim.rearSpin + Math.min(rearAngVel * dt, 0.34)) % (Math.PI * 2);
       const isAwd =
+        s.id === 'nerpa' ||
         s.id === 'g4max' ||
+        s.id === 'g5' ||
+        s.id === 'thunder1' ||
+        s.id === 'lx11' ||
         s.id === 'thunder3' ||
         s.id === 'f3' ||
         s.id === 'g2ultra' ||
@@ -1671,6 +2004,33 @@ export const GameCanvas = memo(function GameCanvas({
         sim.flamingo += (flamingoTarget - sim.flamingo) * Math.min(1, dt * 11);
         if (!s.seated) sim.flamingo = 0;
 
+        // Rider body jump / leap off the deck & seat (scooter stays rolling on the asphalt!)
+        if (jumpTriggerRef.current !== sim.lastJumpTrigger) {
+          sim.lastJumpTrigger = jumpTriggerRef.current;
+          if (sim.jumpY <= 1.5 && !sim.ragdoll.active && sim.burnout < 0.25) {
+            sim.jumpVy = 430;
+            sim.jumpY = 2.0;
+            sim.jumpTime = 0;
+            sim.rearSuspVel += 18;
+            sim.frontSuspVel += 16;
+            sound.playJump();
+          }
+        }
+        if (sim.jumpY > 0 || sim.jumpVy > 0) {
+          sim.jumpVy -= 640 * dt;
+          sim.jumpY += sim.jumpVy * dt;
+          sim.jumpTime += dt;
+          if (sim.jumpY <= 0) {
+            sim.jumpY = 0;
+            sim.jumpVy = 0;
+            sim.jumpTime = 0;
+            sim.rearSuspVel += 38;
+            sim.frontSuspVel += 34;
+            sim.shake = Math.max(sim.shake, 1.0 * sim.u);
+            sound.playJumpLand();
+          }
+        }
+
         // Authentic wheelie physics up to 12 o'clock (90°) and loop-out at 13 o'clock (102°)
         // - Burnout keeps both wheels planted firmly on asphalt
         // - No-Hands («БЕЗ РУК») cuts throttle completely: cannot lift into a wheelie and drops down immediately if raised
@@ -1697,41 +2057,49 @@ export const GameCanvas = memo(function GameCanvas({
         } else {
           const prevA = sim.a;
           const prevW = sim.w;
-          const angularDamp = 0.92;
+          const angularDamp = sim.w < 0 && sim.a < 22 ? 1.45 : 0.92;
           const wheeliePower = Math.pow(effStats.power, 0.58);
           const launchLiftKick =
             sim.a < 20
-              ? 1 + (0.38 + 0.34 * Math.min(1.2, sim.launchSurge)) * (1 - sim.a / 20)
+              ? 1 + (0.18 + 0.18 * Math.min(1.0, sim.launchSurge)) * (1 - sim.a / 20)
               : 1;
+          const brkScale = sim.a < 18 ? 0.32 + 0.68 * (sim.a / 18) : 1.0;
+          const brkTorque = effectiveBrk ? (sim.w < -42 ? 68 : 108) * brkScale : 0;
+          const dropCushion =
+            sim.w < 0 && sim.a < 18 ? Math.abs(sim.w) * 1.45 * (1 - sim.a / 18) : 0;
           sim.w +=
             ((effectiveGas ? 62 * wheeliePower * launchLiftKick : 0) +
               ohLift +
               kneeLift +
               stemLift +
-              flamingoLift -
-              (effectiveBrk ? 115 : 0) -
+              flamingoLift +
+              dropCushion -
+              brkTorque -
               grav -
               noHandsDrop) *
             dt;
           sim.w -= sim.w * angularDamp * dt;
+          if (sim.w < -72 && sim.a < 16) {
+            sim.w = -72 + (sim.w + 72) * 0.4;
+          }
           sim.a += sim.w * dt;
           if (sim.a < 0) {
             sim.a = 0;
             sim.w = 0;
-            // Landing from a wheelie compresses front & rear shocks visibly ("аморты при падении")
-            if (prevA > 2.2) {
-              const dropImpact = Math.min(1, Math.max(0.22, Math.abs(prevW) / 92 + prevA / 74));
-              sim.frontSuspVel += 72 + 110 * dropImpact;
-              sim.rearSuspVel += 32 + 46 * dropImpact;
-              sim.shake = Math.max(sim.shake, (0.9 + 2.0 * dropImpact) * sim.u);
-              if (dropImpact > 0.35) {
+            // Landing from a wheelie compresses front & rear shocks smoothly ("аморты при падении")
+            if (prevA > 3.2) {
+              const dropImpact = Math.min(1, Math.max(0.12, (Math.abs(prevW) - 10) / 88));
+              sim.frontSuspVel += 38 + 75 * dropImpact;
+              sim.rearSuspVel += 16 + 32 * dropImpact;
+              sim.shake = Math.max(sim.shake, (0.35 + 1.15 * dropImpact) * sim.u);
+              if (dropImpact > 0.42) {
                 const mDrop = getMetrics(s);
                 const { ry: ryDrop, pivotX: pxDrop, scScale: scDrop } = getCamera();
                 emitDust(
                   pxDrop + mDrop.frontWheelX * scDrop,
                   ryDrop + 1 * scDrop,
-                  Math.round(2 + dropImpact * 4),
-                  0.75
+                  Math.round(2 + dropImpact * 3),
+                  0.7
                 );
               }
             }
@@ -1765,7 +2133,7 @@ export const GameCanvas = memo(function GameCanvas({
         const { ry: ryPlay, pivotX, scScale } = getCamera();
         const activeScrape = getActiveScrapeSpec(s, mNow);
         const loopOutDeg = activeScrape?.loopOutDeg ?? 102;
-        if (activeScrape && sim.a >= Math.max(72, activeScrape.touchDeg - 4)) {
+        if (activeScrape && sim.jumpY < 3 && sim.a >= Math.max(72, activeScrape.touchDeg - 4)) {
           const { bLocalX, bLocalY, pad, touchDeg, maxCushionDeg } = activeScrape;
           const rad = (-sim.a * Math.PI) / 180;
           const cosR = Math.cos(rad);
@@ -1865,8 +2233,19 @@ export const GameCanvas = memo(function GameCanvas({
           });
         }
 
+        if (sim.kmh > sim.runPeakKmh) sim.runPeakKmh = sim.kmh;
+        if (s.seated && sim.flamingo > 0.45 && sim.a > 12) {
+          sim.runUsedFlamingo = true;
+        }
+        if (
+          sim.a > 12 &&
+          (sim.nh > 0.4 || sim.oh > 0.45 || sim.knee > 0.45 || sim.stem > 0.45 || (s.seated && sim.flamingo > 0.45))
+        ) {
+          sim.runUsedStunt = true;
+        }
+
         if (sim.a > 12) {
-          const rate = sim.a < 50 ? 6 : sim.a < 78 ? 16 : 38;
+          const rate = sim.a < 50 ? 2.4 : sim.a < 78 ? 6.3 : 13.2;
           const hasNoHands = sim.nh > 0.4;
           const hasOh = sim.oh > 0.45 && !hasNoHands;
           const hasKnee = sim.knee > 0.45;
@@ -1897,12 +2276,18 @@ export const GameCanvas = memo(function GameCanvas({
                                   ? 1.3
                                   : 1;
           const scrapeBonus = fenderScraping ? 1.45 : 1;
+          const airBonus = sim.jumpY > 8 ? 1.35 : 1;
           const vipMult = vipRef.current ? 2 : 1;
-          sim.pend += rate * s.multiplier * trickBonus * scrapeBonus * vipMult * dt;
+          sim.pend += rate * s.multiplier * trickBonus * scrapeBonus * airBonus * vipMult * dt;
           sim.wheelieM += (sim.kmh / 3.6) * dt;
         } else {
-          if (sim.pend > 0 && sim.a < 4) {
+          if (sim.jumpY > 8) {
+            const vipMult = vipRef.current ? 2 : 1;
+            sim.pend += 4.5 * s.multiplier * vipMult * dt;
+          }
+          if (sim.pend > 0 && sim.a < 4 && sim.jumpY <= 0.5) {
             const banked = Math.floor(sim.pend);
+            const wheelieDist = sim.wheelieM;
             sim.pend = 0;
             sim.wheelieM = 0;
             if (banked > 0) {
@@ -1919,6 +2304,15 @@ export const GameCanvas = memo(function GameCanvas({
               }
               sound.playCoinBank(banked);
               onBankCoinsRef.current(banked);
+              onRideStatsRef.current?.({
+                bankedCoins: banked,
+                wheelieM: wheelieDist,
+                maxKmh: Math.round(sim.runPeakKmh),
+                usedFlamingo: sim.runUsedFlamingo,
+                usedStunt: sim.runUsedStunt,
+              });
+              sim.runUsedFlamingo = false;
+              sim.runUsedStunt = false;
             }
           }
         }
@@ -2199,6 +2593,7 @@ export const GameCanvas = memo(function GameCanvas({
       if (W < 4 || H < 4 || u <= 0.01) return;
       const curMode = modeRef.current;
       const curMap = mapIdRef.current;
+      const isWinter = curMap === 'winter';
       const isNight = timeOfDayRef.current === 'night';
       const curWeather = weatherRef.current;
       const s = getScooter(scooterIdRef.current);
@@ -2241,20 +2636,26 @@ export const GameCanvas = memo(function GameCanvas({
       const vergeY = H * 0.78 + roadShift;
 
       // 1) Sky gradient (Day vs Night per map)
-      const sky = ctx.createLinearGradient(0, -100, 0, H * 0.52 + roadShift);
+      const sky = ctx.createLinearGradient(0, -100, 0, H * 0.54 + roadShift);
       if (isNight) {
         if (curMap === 'highway') {
-          sky.addColorStop(0, '#050b18');
-          sky.addColorStop(0.6, '#0d1d38');
-          sky.addColorStop(1, '#193152');
+          sky.addColorStop(0, '#040916');
+          sky.addColorStop(0.55, '#0b1b36');
+          sky.addColorStop(1, '#1a355b');
         } else if (curMap === 'industrial') {
-          sky.addColorStop(0, '#090a12');
-          sky.addColorStop(0.6, '#171926');
-          sky.addColorStop(1, '#2b2430');
+          sky.addColorStop(0, '#070810');
+          sky.addColorStop(0.58, '#151826');
+          sky.addColorStop(1, '#2b2232');
+        } else if (isWinter) {
+          sky.addColorStop(0, '#040a18');
+          sky.addColorStop(0.52, '#0c1d3b');
+          sky.addColorStop(0.84, '#1b355e');
+          sky.addColorStop(1, '#314f7c');
         } else {
-          sky.addColorStop(0, '#070c1a');
-          sky.addColorStop(0.62, '#121f38');
-          sky.addColorStop(1, '#203252');
+          sky.addColorStop(0, '#040814');
+          sky.addColorStop(0.54, '#0c1830');
+          sky.addColorStop(0.86, '#1a2b4d');
+          sky.addColorStop(1, '#2a3759');
         }
       } else if (curMap === 'highway') {
         sky.addColorStop(0, '#3a7bb8');
@@ -2264,37 +2665,62 @@ export const GameCanvas = memo(function GameCanvas({
         sky.addColorStop(0, '#6a7885');
         sky.addColorStop(0.6, '#9da7b0');
         sky.addColorStop(1, '#d4cabd');
+      } else if (isWinter) {
+        sky.addColorStop(0, '#6896bd');
+        sky.addColorStop(0.54, '#a6cae6');
+        sky.addColorStop(1, '#edf5fc');
       } else {
-        sky.addColorStop(0, '#5a829e');
-        sky.addColorStop(0.65, '#9ab9cf');
-        sky.addColorStop(1, '#c8dce8');
+        sky.addColorStop(0, '#44749c');
+        sky.addColorStop(0.58, '#87b0cf');
+        sky.addColorStop(1, '#d8e6f0');
       }
       ctx.fillStyle = sky;
       ctx.fillRect(-140, -140, W + 280, H + 280);
 
-      // Stars & glowing crescent moon at Night; soft sun glow in Day
+      // Stars, horizon city light bloom & glowing crescent moon at Night; soft sun glow in Day
       if (isNight) {
         for (const st of STARS) {
-          const twinkle = 0.45 + 0.55 * Math.sin(sim.t * 2.1 + st.phase);
-          ctx.fillStyle = `rgba(235, 245, 255, ${(twinkle * 0.85).toFixed(2)})`;
+          const twinkle = 0.42 + 0.58 * Math.sin(sim.t * 2.1 + st.phase);
+          ctx.fillStyle = `rgba(235, 245, 255, ${(twinkle * 0.88).toFixed(2)})`;
           ctx.beginPath();
-          ctx.arc(st.x * W, st.y * horizonY * 1.85, st.r * u, 0, Math.PI * 2);
+          ctx.arc(st.x * W, st.y * horizonY * 1.78, st.r * u, 0, Math.PI * 2);
           ctx.fill();
         }
+        // Subtle urban / twilight horizon light dome
+        const domeGrad = ctx.createLinearGradient(0, horizonY - 110 * u, 0, horizonY + 10 * u);
+        if (isWinter) {
+          domeGrad.addColorStop(0, 'rgba(96, 210, 255, 0)');
+          domeGrad.addColorStop(0.55, 'rgba(125, 211, 252, 0.14)');
+          domeGrad.addColorStop(1, 'rgba(186, 230, 253, 0.22)');
+        } else if (curMap === 'city') {
+          domeGrad.addColorStop(0, 'rgba(255, 138, 64, 0)');
+          domeGrad.addColorStop(0.65, 'rgba(255, 138, 64, 0.11)');
+          domeGrad.addColorStop(1, 'rgba(72, 148, 255, 0.16)');
+        } else if (curMap === 'highway') {
+          domeGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+          domeGrad.addColorStop(1, 'rgba(56, 189, 248, 0.14)');
+        } else {
+          domeGrad.addColorStop(0, 'rgba(249, 115, 22, 0)');
+          domeGrad.addColorStop(1, 'rgba(249, 115, 22, 0.12)');
+        }
+        ctx.fillStyle = domeGrad;
+        ctx.fillRect(-140, horizonY - 110 * u, W + 280, 120 * u);
+
         const moonX = W * 0.82;
-        const moonY = Math.max(48 * u, horizonY * 0.34);
-        const moonGlow = ctx.createRadialGradient(moonX, moonY, 4 * u, moonX, moonY, 56 * u);
-        moonGlow.addColorStop(0, 'rgba(255, 246, 206, 0.36)');
+        const moonY = Math.max(46 * u, horizonY * 0.31);
+        const moonGlow = ctx.createRadialGradient(moonX, moonY, 4 * u, moonX, moonY, 74 * u);
+        moonGlow.addColorStop(0, 'rgba(255, 246, 206, 0.42)');
+        moonGlow.addColorStop(0.45, 'rgba(186, 218, 255, 0.12)');
         moonGlow.addColorStop(1, 'rgba(255, 246, 206, 0)');
         ctx.fillStyle = moonGlow;
         ctx.beginPath();
-        ctx.arc(moonX, moonY, 56 * u, 0, Math.PI * 2);
+        ctx.arc(moonX, moonY, 74 * u, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#fff5cc';
+        ctx.fillStyle = '#fff6d4';
         ctx.beginPath();
         ctx.arc(moonX, moonY, 17 * u, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = curMap === 'industrial' ? '#12131f' : '#0b152a';
+        ctx.fillStyle = curMap === 'industrial' ? '#10121e' : '#0a152c';
         ctx.beginPath();
         ctx.arc(moonX + 6.5 * u, moonY - 3 * u, 14.5 * u, 0, Math.PI * 2);
         ctx.fill();
@@ -2308,6 +2734,153 @@ export const GameCanvas = memo(function GameCanvas({
         ctx.beginPath();
         ctx.arc(sunX, sunY, 72 * u, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // Santa Claus flying in a sleigh pulled by reindeer across the upper winter sky
+      if (isWinter && sim.santa.active) {
+        const sx = sim.santa.x;
+        const sy = Math.max(32 * u, horizonY * sim.santa.yFrac) + Math.sin(sim.t * 2.4) * 5 * u;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(sim.santa.dir === 1 ? 1 : -1, 1);
+
+        // Twinkling golden magic stardust trail behind sleigh
+        for (let ti = 0; ti < 10; ti++) {
+          const sparkX = (-34 - ti * 13) * u;
+          const sparkY = Math.sin(sim.t * 6 + ti * 1.1) * 4.5 * u + ti * 0.6 * u;
+          const alpha = Math.max(0.08, 0.85 - ti * 0.08) * (0.65 + 0.35 * Math.sin(sim.t * 9 + ti));
+          ctx.fillStyle = ti % 2 === 0 ? `rgba(253, 224, 71, ${alpha.toFixed(2)})` : `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sparkX, sparkY, (2.2 - ti * 0.14) * u, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Golden sleigh runners
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.4 * u;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-26 * u, 11 * u);
+        ctx.lineTo(14 * u, 11 * u);
+        ctx.quadraticCurveTo(22 * u, 11 * u, 24 * u, 4 * u);
+        ctx.moveTo(-16 * u, 11 * u);
+        ctx.lineTo(-14 * u, 6 * u);
+        ctx.moveTo(6 * u, 11 * u);
+        ctx.lineTo(7 * u, 6 * u);
+        ctx.stroke();
+
+        // Red & gold sleigh body
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.moveTo(-24 * u, -4 * u);
+        ctx.lineTo(-14 * u, -4 * u);
+        ctx.quadraticCurveTo(-8 * u, 3 * u, 4 * u, 2 * u);
+        ctx.lineTo(16 * u, -2 * u);
+        ctx.quadraticCurveTo(18 * u, 7 * u, 10 * u, 8 * u);
+        ctx.lineTo(-20 * u, 8 * u);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.4 * u;
+        ctx.stroke();
+
+        // Gift sack behind Santa
+        ctx.fillStyle = '#b45309';
+        ctx.beginPath();
+        ctx.ellipse(-15 * u, -3 * u, 7 * u, 6.5 * u, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Santa Claus torso, white beard, red hat with pom-pom & waving arm
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.roundRect(-6 * u, -10 * u, 11 * u, 12 * u, 4 * u);
+        ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(1 * u, -13 * u, 4.2 * u, 0, Math.PI * 2);
+        ctx.fill();
+        // White beard
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(2.5 * u, -10.5 * u, 4 * u, 0, Math.PI);
+        ctx.fill();
+        // Red Santa hat + pom
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.moveTo(-3.5 * u, -15 * u);
+        ctx.lineTo(5 * u, -15 * u);
+        ctx.lineTo(-1 * u, -22 * u);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-4 * u, -16 * u, 9.5 * u, 2.4 * u);
+        ctx.beginPath();
+        ctx.arc(-1.5 * u, -22 * u, 2 * u, 0, Math.PI * 2);
+        ctx.fill();
+        // Waving arm
+        const wave = Math.sin(sim.t * 7) * 3 * u;
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.6 * u;
+        ctx.beginPath();
+        ctx.moveTo(-2 * u, -7 * u);
+        ctx.lineTo(-7 * u, -15 * u + wave);
+        ctx.stroke();
+
+        // Reins + 3 galloping reindeer
+        const deerOffsets = [44, 72, 100];
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.75)';
+        ctx.lineWidth = 1.1 * u;
+        ctx.beginPath();
+        ctx.moveTo(14 * u, -1 * u);
+        ctx.lineTo(106 * u, -3 * u);
+        ctx.stroke();
+
+        for (let di = 0; di < deerOffsets.length; di++) {
+          const dx = deerOffsets[di] * u;
+          const dy = Math.sin(sim.t * 8 + di * 1.1) * 2.5 * u;
+          const legSwing = Math.sin(sim.t * 10 + di * 1.2) * 5 * u;
+          // Reindeer legs
+          ctx.strokeStyle = '#78350f';
+          ctx.lineWidth = 1.8 * u;
+          ctx.beginPath();
+          ctx.moveTo(dx - 5 * u, dy + 3 * u);
+          ctx.lineTo(dx - 7 * u - legSwing, dy + 10 * u);
+          ctx.moveTo(dx + 5 * u, dy + 3 * u);
+          ctx.lineTo(dx + 8 * u + legSwing, dy + 10 * u);
+          ctx.stroke();
+          // Reindeer body + neck + head
+          ctx.fillStyle = '#92400e';
+          ctx.beginPath();
+          ctx.ellipse(dx, dy + 1 * u, 8.5 * u, 4.2 * u, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(dx + 5 * u, dy);
+          ctx.lineTo(dx + 10 * u, dy - 7 * u);
+          ctx.lineTo(dx + 13 * u, dy - 5 * u);
+          ctx.lineTo(dx + 8 * u, dy + 2 * u);
+          ctx.closePath();
+          ctx.fill();
+          ctx.beginPath();
+          ctx.ellipse(dx + 11 * u, dy - 6.5 * u, 3.6 * u, 2.5 * u, 0.15, 0, Math.PI * 2);
+          ctx.fill();
+          // Antlers
+          ctx.strokeStyle = '#d6d3d1';
+          ctx.lineWidth = 1.2 * u;
+          ctx.beginPath();
+          ctx.moveTo(dx + 9.5 * u, dy - 8.5 * u);
+          ctx.lineTo(dx + 7 * u, dy - 14.5 * u);
+          ctx.moveTo(dx + 8.5 * u, dy - 11.5 * u);
+          ctx.lineTo(dx + 11 * u, dy - 13.5 * u);
+          ctx.stroke();
+          // Rudolph glowing red nose on the lead reindeer
+          if (di === deerOffsets.length - 1) {
+            ctx.fillStyle = '#ff2e4c';
+            ctx.beginPath();
+            ctx.arc(dx + 14.6 * u, dy - 6.5 * u, 2.2 * u, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
       }
 
       // 2) Map-specific skyline, water/bridge/cranes, barriers & light poles
@@ -2524,67 +3097,746 @@ export const GameCanvas = memo(function GameCanvas({
           }
         }
       } else {
-        // Classic City Avenue (Day + Night)
-        const totalW = BUILDINGS.reduce((acc, b) => acc + b.w + 6, 0) * u;
-        let bx = -((sim.off * 0.15) % totalW);
+        // Modern Multi-Layer City Avenue (Day + Atmospheric Night)
+        // Layer A: Far Downtown Skyscrapers & Spire Towers
+        const farSpan = 440 * u;
+        const farShift = (sim.off * 0.065) % farSpan;
+        for (let k = -1; k < W / farSpan + 2; k++) {
+          const fx = k * farSpan - farShift;
+          const towers = [
+            { ox: 8, w: 72, h: 168, spire: 34, crown: '#38bdf8' },
+            { ox: 90, w: 88, h: 132, spire: 0, crown: '#f59e0b' },
+            { ox: 188, w: 78, h: 196, spire: 42, crown: '#ff6a1a' },
+            { ox: 276, w: 94, h: 148, spire: 18, crown: '#a78bfa' },
+            { ox: 378, w: 54, h: 118, spire: 0, crown: '#34d399' },
+          ];
+          for (let ti = 0; ti < towers.length; ti++) {
+            const tw = towers[ti];
+            const tx = fx + tw.ox * u;
+            const tW = tw.w * u;
+            const tH = tw.h * u;
+            const topY = horizonY - tH;
+            ctx.fillStyle = isNight
+              ? isWinter
+                ? '#0f1c36'
+                : '#0d172c'
+              : isWinter
+                ? '#96b3cc'
+                : '#7394b0';
+            ctx.fillRect(tx, topY, tW, tH);
+            // Stepped upper crown
+            ctx.fillRect(tx + tW * 0.16, topY - 14 * u, tW * 0.68, 14 * u);
+            if (isWinter) {
+              ctx.fillStyle = isNight ? 'rgba(210, 232, 252, 0.55)' : 'rgba(248, 252, 255, 0.85)';
+              ctx.fillRect(tx - 1 * u, topY - 2 * u, tW + 2 * u, 3 * u);
+              ctx.fillRect(tx + tW * 0.16, topY - 16 * u, tW * 0.68, 3 * u);
+            }
+            if (tw.spire > 0) {
+              ctx.fillRect(tx + tW * 0.48, topY - (14 + tw.spire) * u, Math.max(2, 3 * u), tw.spire * u);
+              if (isNight) {
+                const blink = 0.35 + 0.65 * Math.abs(Math.sin(sim.t * 2.5 + k + ti));
+                ctx.fillStyle = `rgba(255, 72, 64, ${blink.toFixed(2)})`;
+                ctx.beginPath();
+                ctx.arc(tx + tW * 0.5, topY - (15 + tw.spire) * u, 2.5 * u, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            if (isNight) {
+              ctx.fillStyle = isWinter ? '#7dd3fc' : tw.crown;
+              ctx.globalAlpha = 0.65;
+              ctx.fillRect(tx + tW * 0.16, topY - 14 * u, tW * 0.68, 2.5 * u);
+              ctx.globalAlpha = 1;
+              for (let wy = topY + 12 * u; wy < horizonY - 20 * u; wy += 16 * u) {
+                for (let wx = tx + 8 * u; wx < tx + tW - 10 * u; wx += 14 * u) {
+                  if (((Math.round(wx) + Math.round(wy) + ti) % 5) < 2) {
+                    ctx.fillStyle = (ti + Math.round(wy)) % 3 === 0 ? 'rgba(110, 214, 255, 0.34)' : 'rgba(255, 218, 138, 0.36)';
+                    ctx.fillRect(wx, wy, 6 * u, 8 * u);
+                  }
+                }
+              }
+            } else {
+              ctx.fillStyle = isWinter ? 'rgba(240, 249, 255, 0.35)' : 'rgba(225, 240, 252, 0.22)';
+              ctx.fillRect(tx + 4 * u, topY + 6 * u, 3 * u, tH - 12 * u);
+            }
+          }
+        }
+
+        // Layer B: Detailed Foreground Urban Blocks, Glass Facades, Shopfronts & Neon Signs
+        const totalW = BUILDINGS.reduce((acc, b) => acc + b.w + 10, 0) * u;
+        let bx = -((sim.off * 0.17) % totalW);
         while (bx < W) {
           for (let i = 0; i < BUILDINGS.length; i++) {
             const b = BUILDINGS[i];
             if (bx < W) {
               const bw = b.w * u;
-              const bh = b.h * u;
-              ctx.fillStyle = isNight ? b.nightShade : b.shade;
-              ctx.fillRect(bx, horizonY - bh, bw, bh);
-              for (let j = 0; j < bh / (24 * u) - 1; j++) {
-                for (let k = 0; k < bw / (20 * u) - 0.5; k++) {
-                  if ((i + j + k) % 3) {
+              const bh = b.h * u * 0.92;
+              const topY = horizonY - bh;
+
+              // Main building body
+              ctx.fillStyle = isNight ? b.nightShade : isWinter ? '#7e93ab' : b.shade;
+              ctx.fillRect(bx, topY, bw, bh);
+
+              // Architectural cornice & rooftop AC / parapet (+ thick snowdrift caps in winter!)
+              ctx.fillStyle = isNight ? '#1b2638' : 'rgba(255,255,255,0.22)';
+              ctx.fillRect(bx - 1.5 * u, topY, bw + 3 * u, 4 * u);
+              if (i % 2 === 0) {
+                ctx.fillStyle = isNight ? '#172031' : '#536273';
+                ctx.fillRect(bx + bw * 0.2, topY - 8 * u, bw * 0.28, 8 * u);
+              } else {
+                ctx.fillStyle = isNight ? '#1f2b3f' : '#4a5766';
+                ctx.fillRect(bx + bw * 0.65, topY - 16 * u, 2 * u, 16 * u);
+              }
+
+              if (isWinter) {
+                ctx.fillStyle = isNight ? '#cfe2f5' : '#f8fbff';
+                ctx.beginPath();
+                ctx.roundRect(bx - 2.5 * u, topY - 5 * u, bw + 5 * u, 7.5 * u, 3.5 * u);
+                ctx.fill();
+                // Tiny icicles under cornice
+                ctx.fillStyle = isNight ? 'rgba(186, 230, 253, 0.72)' : 'rgba(224, 242, 254, 0.92)';
+                for (let ic = 6 * u; ic < bw - 6 * u; ic += 13 * u) {
+                  ctx.beginPath();
+                  ctx.moveTo(bx + ic, topY + 2 * u);
+                  ctx.lineTo(bx + ic + 2.6 * u, topY + 2 * u);
+                  ctx.lineTo(bx + ic + 1.3 * u, topY + 7.5 * u);
+                  ctx.closePath();
+                  ctx.fill();
+                }
+              }
+
+              // Multi-pane windows with warm/cool interior glow
+              const shopH = Math.min(28 * u, bh * 0.26);
+              for (let j = 0; j < (bh - shopH - 10 * u) / (22 * u); j++) {
+                for (let k = 0; k < bw / (18 * u) - 0.6; k++) {
+                  if ((i + j + k) % 3 !== 0) {
                     if (isNight) {
                       const lit = (i * 5 + j * 3 + k) % 4 !== 0;
-                      if (!lit) continue;
-                      ctx.fillStyle =
-                        (i + j + k) % 5 === 0
-                          ? 'rgba(110, 212, 255, 0.58)'
-                          : 'rgba(255, 218, 128, 0.72)';
+                      if (!lit) {
+                        ctx.fillStyle = 'rgba(10, 16, 28, 0.55)';
+                      } else {
+                        ctx.fillStyle =
+                          (i + j + k) % 5 === 0
+                            ? 'rgba(98, 212, 255, 0.72)'
+                            : 'rgba(255, 214, 122, 0.85)';
+                      }
                     } else {
-                      ctx.fillStyle = 'rgba(255,255,255,0.24)';
+                      ctx.fillStyle = isWinter
+                        ? (i + j) % 2 === 0
+                          ? 'rgba(224, 242, 254, 0.65)'
+                          : 'rgba(255, 238, 195, 0.42)'
+                        : (i + j) % 2 === 0
+                          ? 'rgba(216, 238, 252, 0.45)'
+                          : 'rgba(255,255,255,0.26)';
                     }
                     ctx.fillRect(
-                      bx + (6 + k * 20) * u,
-                      horizonY - bh + (10 + j * 24) * u,
-                      8 * u,
-                      11 * u
+                      bx + (7 + k * 18) * u,
+                      topY + (10 + j * 22) * u,
+                      9 * u,
+                      12 * u
                     );
                   }
                 }
               }
+
+              // Ground-floor glowing storefront / cafe awning
+              const shopY = horizonY - shopH;
+              ctx.fillStyle = isNight ? '#111827' : '#3a4654';
+              ctx.fillRect(bx + 2 * u, shopY, bw - 4 * u, shopH);
+              const shopAccent = isWinter
+                ? i % 2 === 0
+                  ? '#fbbf24'
+                  : '#38bdf8'
+                : i % 3 === 0
+                  ? '#ff6a1a'
+                  : i % 3 === 1
+                    ? '#38bdf8'
+                    : '#10b981';
+              ctx.fillStyle = isNight ? shopAccent : 'rgba(255,255,255,0.45)';
+              ctx.globalAlpha = isNight ? 0.55 : 0.7;
+              ctx.fillRect(bx + 6 * u, shopY + 8 * u, bw - 12 * u, shopH - 11 * u);
+              ctx.globalAlpha = 1;
+              // Awning trim + snow on awning in winter
+              ctx.fillStyle = i % 2 === 0 ? '#d9480f' : '#2563eb';
+              ctx.fillRect(bx + 1 * u, shopY - 2 * u, bw - 2 * u, 4.5 * u);
+              if (isWinter) {
+                ctx.fillStyle = isNight ? '#dcebf8' : '#ffffff';
+                ctx.fillRect(bx + 1 * u, shopY - 4.2 * u, bw - 2 * u, 2.8 * u);
+              }
+
+              // Vertical neon sign on select corners
+              if (i % 3 === 1) {
+                const signColor = isWinter ? '#38bdf8' : i % 2 === 0 ? '#ff4d6d' : '#38bdf8';
+                ctx.fillStyle = isNight ? signColor : '#334155';
+                ctx.fillRect(bx + bw - 8 * u, topY + 24 * u, 6 * u, 30 * u);
+                if (isNight) {
+                  ctx.fillStyle = `${signColor}44`;
+                  ctx.beginPath();
+                  ctx.arc(bx + bw - 5 * u, topY + 39 * u, 16 * u, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
             }
-            bx += (b.w + 6) * u;
+            bx += (b.w + 10) * u;
           }
         }
 
-        // Sidewalk & streetlight poles
-        ctx.fillStyle = isNight ? '#3a3536' : '#d9a15a';
-        ctx.fillRect(-20, horizonY, W + 40, H * 0.036);
-        const poleGap = 220 * u;
+        // Layer C: Modern Granite Promenade Sidewalk (or Snow-Covered Boulevard), Trees & Curved Streetlamps
+        const swH = Math.max(12 * u, roadTopY - horizonY);
+        ctx.fillStyle = isWinter
+          ? isNight
+            ? '#334257'
+            : '#dbe8f5'
+          : isNight
+            ? '#242a35'
+            : '#8d96a2';
+        ctx.fillRect(-20, horizonY, W + 40, swH + 2);
+        // Clean stepped granite curb (with snowbanks in winter)
+        ctx.fillStyle = isWinter
+          ? isNight
+            ? '#8aa4c2'
+            : '#ffffff'
+          : isNight
+            ? '#3d4654'
+            : '#cbd5e1';
+        ctx.fillRect(-20, roadTopY - 4 * u, W + 40, 4.5 * u);
+        if (isWinter) {
+          const driftGap = 110 * u;
+          for (let k = -1; k < W / driftGap + 2; k++) {
+            const dx = k * driftGap - ((sim.off * 0.56) % driftGap);
+            ctx.fillStyle = isNight ? 'rgba(195, 220, 245, 0.72)' : 'rgba(255, 255, 255, 0.94)';
+            ctx.beginPath();
+            ctx.ellipse(dx + 32 * u, roadTopY - 2 * u, 36 * u, 4.5 * u, 0, Math.PI, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Stylized boulevard trees (snow-draped evergreens in winter, green trees in summer)
+        const treeGap = 190 * u;
+        for (let k = -1; k < W / treeGap + 2; k++) {
+          const tx = k * treeGap - ((sim.off * 0.44) % treeGap);
+          // Planter + trunk
+          ctx.fillStyle = isNight ? '#1b212b' : '#58626e';
+          ctx.fillRect(tx - 8 * u, horizonY - 4 * u, 16 * u, 7 * u);
+          ctx.fillStyle = isNight ? '#2d241f' : '#5c4636';
+          ctx.fillRect(tx - 2.2 * u, horizonY - 26 * u, 4.4 * u, 24 * u);
+          if (isWinter) {
+            // Layered evergreen spruce with snowy boughs
+            const pineDark = isNight ? '#0f2d2a' : '#1f5446';
+            const snowCap = isNight ? '#cde2f5' : '#f8fcff';
+            for (let tier = 0; tier < 3; tier++) {
+              const tierW = (18 - tier * 3.5) * u;
+              const tierBot = horizonY - (13 + tier * 13) * u;
+              const tierTop = tierBot - 19 * u;
+              ctx.fillStyle = pineDark;
+              ctx.beginPath();
+              ctx.moveTo(tx - tierW, tierBot);
+              ctx.lineTo(tx, tierTop);
+              ctx.lineTo(tx + tierW, tierBot);
+              ctx.closePath();
+              ctx.fill();
+              // Snow resting on upper branches
+              ctx.fillStyle = snowCap;
+              ctx.beginPath();
+              ctx.moveTo(tx - tierW * 0.65, tierTop + 11 * u);
+              ctx.lineTo(tx, tierTop);
+              ctx.lineTo(tx + tierW * 0.65, tierTop + 11 * u);
+              ctx.quadraticCurveTo(tx, tierTop + 8.5 * u, tx - tierW * 0.65, tierTop + 11 * u);
+              ctx.fill();
+            }
+            if (isNight) {
+              const bulbColors = ['#fde047', '#38bdf8', '#fb7185'];
+              for (let bi = 0; bi < 3; bi++) {
+                ctx.fillStyle = bulbColors[(k + bi + 3) % 3];
+                ctx.beginPath();
+                ctx.arc(
+                  tx + (bi - 1) * 5.5 * u,
+                  horizonY - (20 + bi * 11) * u,
+                  1.5 * u,
+                  0,
+                  Math.PI * 2
+                );
+                ctx.fill();
+              }
+            }
+          } else {
+            // Foliage crown
+            ctx.fillStyle = isNight ? '#16332c' : '#3b7a57';
+            ctx.beginPath();
+            ctx.arc(tx, horizonY - 34 * u, 16 * u, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = isNight ? '#1f463c' : '#4f996e';
+            ctx.beginPath();
+            ctx.arc(tx - 5 * u, horizonY - 37 * u, 10 * u, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Curved modern LED boulevard lamps
+        const poleGap = 230 * u;
         for (let k = -1; k < W / poleGap + 2; k++) {
-          const px = k * poleGap - ((sim.off * 0.6) % poleGap);
-          ctx.fillStyle = isNight ? '#2a3240' : '#6c737c';
-          ctx.fillRect(px, horizonY - 82 * u, 6 * u, 84 * u + H * 0.036);
-          ctx.fillRect(px, horizonY - 82 * u, 24 * u, 4 * u);
-          ctx.fillStyle = isNight ? '#ffe39a' : '#d8dee6';
-          ctx.fillRect(px + 14 * u, horizonY - 78 * u, 10 * u, 3.5 * u);
+          const px = k * poleGap - ((sim.off * 0.62) % poleGap);
+          ctx.fillStyle = isNight ? '#2c3545' : '#4a5568';
+          ctx.fillRect(px, horizonY - 90 * u, 5.5 * u, 92 * u + swH * 0.5);
+          // Curved sleek arm
+          ctx.beginPath();
+          ctx.moveTo(px + 2 * u, horizonY - 88 * u);
+          ctx.quadraticCurveTo(px + 14 * u, horizonY - 96 * u, px + 28 * u, horizonY - 86 * u);
+          ctx.lineWidth = 4 * u;
+          ctx.strokeStyle = isNight ? '#374254' : '#586578';
+          ctx.stroke();
+          // Lamp head (+ snow cap in winter)
+          ctx.fillStyle = isNight ? '#ffe9a8' : '#e2e8f0';
+          ctx.fillRect(px + 18 * u, horizonY - 87 * u, 12 * u, 4 * u);
+          if (isWinter) {
+            ctx.fillStyle = isNight ? '#d5e6f7' : '#ffffff';
+            ctx.beginPath();
+            ctx.roundRect(px + 17 * u, horizonY - 90 * u, 14 * u, 3.2 * u, 1.5 * u);
+            ctx.fill();
+          }
           if (isNight) {
-            const cone = ctx.createLinearGradient(px + 19 * u, horizonY - 75 * u, px + 19 * u, ry + 26 * u);
-            cone.addColorStop(0, 'rgba(255, 216, 128, 0.26)');
-            cone.addColorStop(1, 'rgba(255, 216, 128, 0)');
+            const halo = ctx.createRadialGradient(px + 24 * u, horizonY - 85 * u, 2 * u, px + 24 * u, horizonY - 85 * u, 28 * u);
+            halo.addColorStop(0, 'rgba(255, 232, 160, 0.55)');
+            halo.addColorStop(1, 'rgba(255, 232, 160, 0)');
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(px + 24 * u, horizonY - 85 * u, 28 * u, 0, Math.PI * 2);
+            ctx.fill();
+
+            const cone = ctx.createLinearGradient(px + 24 * u, horizonY - 83 * u, px + 24 * u, ry + 26 * u);
+            cone.addColorStop(0, 'rgba(255, 214, 128, 0.25)');
+            cone.addColorStop(1, 'rgba(255, 214, 128, 0)');
             ctx.fillStyle = cone;
             ctx.beginPath();
-            ctx.moveTo(px + 13 * u, horizonY - 75 * u);
-            ctx.lineTo(px + 25 * u, horizonY - 75 * u);
-            ctx.lineTo(px + 84 * u, ry + 24 * u);
-            ctx.lineTo(px - 44 * u, ry + 24 * u);
+            ctx.moveTo(px + 18 * u, horizonY - 83 * u);
+            ctx.lineTo(px + 30 * u, horizonY - 83 * u);
+            ctx.lineTo(px + 94 * u, ry + 24 * u);
+            ctx.lineTo(px - 46 * u, ry + 24 * u);
             ctx.closePath();
             ctx.fill();
+          }
+        }
+
+        // Modern glass bus-stop shelters & city LED billboards
+        const stopGap = 540 * u;
+        for (let k = -1; k < W / stopGap + 2; k++) {
+          const sx = k * stopGap - ((sim.off * 0.52) % stopGap) + 75 * u;
+          // Shelter frame & roof
+          ctx.fillStyle = isNight ? '#1b2434' : '#4a5568';
+          ctx.fillRect(sx, horizonY - 40 * u, 4 * u, 42 * u);
+          ctx.fillRect(sx + 58 * u, horizonY - 40 * u, 4 * u, 42 * u);
+          ctx.fillRect(sx - 4 * u, horizonY - 44 * u, 70 * u, 5 * u);
+          if (isWinter) {
+            ctx.fillStyle = isNight ? '#d0e2f4' : '#ffffff';
+            ctx.beginPath();
+            ctx.roundRect(sx - 5 * u, horizonY - 48.5 * u, 72 * u, 5.5 * u, 2.8 * u);
+            ctx.fill();
+          }
+          // Glass back + illuminated ad lightbox
+          ctx.fillStyle = isNight ? 'rgba(125, 211, 252, 0.14)' : 'rgba(219, 234, 254, 0.34)';
+          ctx.fillRect(sx + 4 * u, horizonY - 39 * u, 44 * u, 36 * u);
+          ctx.fillStyle = isNight ? '#ff6a1a' : '#334155';
+          ctx.fillRect(sx + 48 * u, horizonY - 38 * u, 11 * u, 34 * u);
+          if (isNight) {
+            ctx.fillStyle = 'rgba(255, 132, 54, 0.25)';
+            ctx.beginPath();
+            ctx.arc(sx + 53 * u, horizonY - 22 * u, 22 * u, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Boulevard traffic lights
+        const sigGap = 690 * u;
+        for (let k = -1; k < W / sigGap + 2; k++) {
+          const tx = k * sigGap - ((sim.off * 0.62) % sigGap) + 120 * u;
+          ctx.fillStyle = isNight ? '#283142' : '#3e4756';
+          ctx.fillRect(tx, horizonY - 64 * u, 4.5 * u, 66 * u + swH * 0.45);
+          // Signal housing
+          ctx.fillStyle = '#0f141d';
+          ctx.fillRect(tx - 4 * u, horizonY - 68 * u, 12.5 * u, 26 * u);
+          // Green go-signal lit
+          ctx.fillStyle = '#22c55e';
+          ctx.beginPath();
+          ctx.arc(tx + 2.2 * u, horizonY - 47 * u, 3 * u, 0, Math.PI * 2);
+          ctx.fill();
+          if (isNight) {
+            const sg = ctx.createRadialGradient(
+              tx + 2.2 * u,
+              horizonY - 47 * u,
+              1 * u,
+              tx + 2.2 * u,
+              horizonY - 47 * u,
+              18 * u
+            );
+            sg.addColorStop(0, 'rgba(34, 197, 94, 0.45)');
+            sg.addColorStop(1, 'rgba(34, 197, 94, 0)');
+            ctx.fillStyle = sg;
+            ctx.beginPath();
+            ctx.arc(tx + 2.2 * u, horizonY - 47 * u, 18 * u, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Animated pedestrians strolling along the city sidewalk
+        const pedBaseY = horizonY + Math.max(6 * u, swH * 0.62);
+        const pedSpan = Math.max(W + 460 * u, 2650 * u);
+        for (let pi = 0; pi < SIDEWALK_PEDESTRIANS.length; pi++) {
+          const ped = SIDEWALK_PEDESTRIANS[pi];
+          const px =
+            (((ped.xOffset * u + ped.dir * ped.speed * sim.t * u - sim.off * 0.56) % pedSpan) +
+              pedSpan) %
+              pedSpan -
+            120 * u;
+          if (px < -40 * u || px > W + 40 * u) continue;
+
+          const walkPhase = sim.t * (ped.speed * 0.34) + pi * 1.4;
+          const stride = Math.sin(walkPhase);
+          const bob = Math.abs(Math.cos(walkPhase)) * 1.2 * u;
+          const facing = ped.dir;
+
+          // Contact shadow
+          ctx.fillStyle = isNight ? 'rgba(0, 0, 0, 0.45)' : 'rgba(15, 23, 42, 0.25)';
+          ctx.beginPath();
+          ctx.ellipse(px, pedBaseY + 1 * u, 6.2 * u, 2 * u, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Back leg & shoe
+          const backFootX = px - stride * 4.5 * u;
+          const frontFootX = px + stride * 4.5 * u;
+          ctx.strokeStyle = ped.pants;
+          ctx.lineWidth = 3.1 * u;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(px, pedBaseY - 12 * u - bob);
+          ctx.lineTo(backFootX, pedBaseY - 1 * u);
+          ctx.stroke();
+
+          // Front leg & shoe
+          ctx.beginPath();
+          ctx.moveTo(px, pedBaseY - 12 * u - bob);
+          ctx.lineTo(frontFootX, pedBaseY - 0.5 * u);
+          ctx.stroke();
+
+          ctx.fillStyle = pi % 2 === 0 ? '#e2e8f0' : '#1e293b';
+          ctx.fillRect(backFootX - 1.5 * u, pedBaseY - 2 * u, 4 * u * facing, 2 * u);
+          ctx.fillRect(frontFootX - 1.5 * u, pedBaseY - 1.5 * u, 4 * u * facing, 2 * u);
+
+          // Optional backpack
+          if (ped.bag) {
+            ctx.fillStyle = isNight ? '#1e293b' : '#334155';
+            ctx.beginPath();
+            ctx.roundRect(
+              px - facing * 5.6 * u - (facing > 0 ? 1.5 * u : 3.5 * u),
+              pedBaseY - 23 * u - bob,
+              5 * u,
+              9 * u,
+              1.6 * u
+            );
+            ctx.fill();
+          }
+
+          // Torso / jacket
+          ctx.fillStyle = ped.coat;
+          ctx.beginPath();
+          ctx.roundRect(px - 3.6 * u, pedBaseY - 24 * u - bob, 7.2 * u, 13 * u, 2.5 * u);
+          ctx.fill();
+
+          // Swinging arm
+          ctx.strokeStyle = ped.coat;
+          ctx.lineWidth = 2.4 * u;
+          ctx.beginPath();
+          ctx.moveTo(px, pedBaseY - 21.5 * u - bob);
+          ctx.lineTo(px - stride * 4 * u, pedBaseY - 13 * u - bob);
+          ctx.stroke();
+          ctx.fillStyle = ped.skin;
+          ctx.beginPath();
+          ctx.arc(px - stride * 4 * u, pedBaseY - 12.5 * u - bob, 1.3 * u, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Head & hair / beanie
+          const headY = pedBaseY - 27.6 * u - bob;
+          ctx.fillStyle = ped.skin;
+          ctx.beginPath();
+          ctx.arc(px, headY, 3.2 * u, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (ped.hat) {
+            ctx.fillStyle = pi % 3 === 1 ? '#dc2626' : '#0f172a';
+            ctx.beginPath();
+            ctx.arc(px, headY - 0.8 * u, 3.35 * u, Math.PI, Math.PI * 2);
+            ctx.fill();
+            ctx.fillRect(px - 1 * u, headY - 1.4 * u, 4.4 * u * facing, 1.3 * u);
+          } else {
+            ctx.fillStyle = ped.hair;
+            ctx.beginPath();
+            ctx.arc(px - facing * 0.5 * u, headY - 0.6 * u, 3.3 * u, Math.PI * 0.9, Math.PI * 2.1);
+            ctx.fill();
+          }
+        }
+
+        // Festive decorated Christmas tree (ёлка) appearing at random moments on the winter sidewalk
+        if (isWinter && sim.winterTree.active) {
+          const ex = sim.winterTree.x;
+          const ey = horizonY + Math.max(4 * u, swH * 0.44);
+          const treeScale = (1.02 + sim.winterTree.variant * 0.08) * u;
+          ctx.save();
+          ctx.translate(ex, ey);
+
+          // Snow shadow under tree
+          ctx.fillStyle = isNight ? 'rgba(0, 0, 0, 0.48)' : 'rgba(15, 23, 42, 0.22)';
+          ctx.beginPath();
+          ctx.ellipse(0, 2 * treeScale, 28 * treeScale, 5.5 * treeScale, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Trunk
+          ctx.fillStyle = '#5c3a21';
+          ctx.fillRect(-4.5 * treeScale, -16 * treeScale, 9 * treeScale, 17 * treeScale);
+
+          // 4 lush pine tiers with white snow trim
+          const tiers = [
+            { w: 28, bot: -12, h: 25 },
+            { w: 23, bot: -28, h: 23 },
+            { w: 17.5, bot: -43, h: 21 },
+            { w: 11.5, bot: -57, h: 19 },
+          ];
+          for (let ti = 0; ti < tiers.length; ti++) {
+            const tr = tiers[ti];
+            ctx.fillStyle = isNight ? '#114232' : '#166534';
+            ctx.beginPath();
+            ctx.moveTo(-tr.w * treeScale, tr.bot * treeScale);
+            ctx.lineTo(0, (tr.bot - tr.h) * treeScale);
+            ctx.lineTo(tr.w * treeScale, tr.bot * treeScale);
+            ctx.closePath();
+            ctx.fill();
+
+            // Snow dusted tip on each tier
+            ctx.fillStyle = isNight ? 'rgba(214, 236, 255, 0.78)' : '#f8fcff';
+            ctx.beginPath();
+            ctx.moveTo(-tr.w * 0.45 * treeScale, (tr.bot - tr.h * 0.56) * treeScale);
+            ctx.lineTo(0, (tr.bot - tr.h) * treeScale);
+            ctx.lineTo(tr.w * 0.45 * treeScale, (tr.bot - tr.h * 0.56) * treeScale);
+            ctx.quadraticCurveTo(
+              0,
+              (tr.bot - tr.h * 0.66) * treeScale,
+              -tr.w * 0.45 * treeScale,
+              (tr.bot - tr.h * 0.56) * treeScale
+            );
+            ctx.fill();
+          }
+
+          // Twinkling multicolored garland bulbs
+          const bulbPalette = ['#fde047', '#ef4444', '#38bdf8', '#c084fc', '#4ade80'];
+          const bulbCoords = [
+            [-14, -18], [0, -16], [13, -19],
+            [-11, -33], [2, -31], [11, -34],
+            [-7, -47], [4, -46],
+            [-2, -61], [3, -63],
+          ];
+          for (let bi = 0; bi < bulbCoords.length; bi++) {
+            const [bxOff, byOff] = bulbCoords[bi];
+            const twinkle = 0.55 + 0.45 * Math.sin(sim.t * 6.5 + bi * 1.3);
+            const col = bulbPalette[(bi + sim.winterTree.variant) % bulbPalette.length];
+            ctx.globalAlpha = twinkle;
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.arc(bxOff * treeScale, byOff * treeScale, 2.3 * treeScale, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+
+          // Glowing golden star topper
+          const starY = -78 * treeScale;
+          const starHalo = ctx.createRadialGradient(0, starY, 1 * treeScale, 0, starY, 13 * treeScale);
+          starHalo.addColorStop(0, 'rgba(253, 224, 71, 0.92)');
+          starHalo.addColorStop(1, 'rgba(253, 224, 71, 0)');
+          ctx.fillStyle = starHalo;
+          ctx.beginPath();
+          ctx.arc(0, starY, 13 * treeScale, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          for (let si = 0; si < 10; si++) {
+            const r = si % 2 === 0 ? 6.2 * treeScale : 2.7 * treeScale;
+            const ang = -Math.PI / 2 + (si * Math.PI) / 5;
+            const sxPt = Math.cos(ang) * r;
+            const syPt = starY + Math.sin(ang) * r;
+            if (si === 0) ctx.moveTo(sxPt, syPt);
+            else ctx.lineTo(sxPt, syPt);
+          }
+          ctx.closePath();
+          ctx.fill();
+
+          // Wrapped gift boxes tucked under the Christmas tree
+          ctx.fillStyle = '#e11d48';
+          ctx.fillRect(-16 * treeScale, -8 * treeScale, 9 * treeScale, 8 * treeScale);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(-12.5 * treeScale, -8 * treeScale, 2 * treeScale, 8 * treeScale);
+          ctx.fillStyle = '#0284c7';
+          ctx.fillRect(8 * treeScale, -7 * treeScale, 8 * treeScale, 7 * treeScale);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(11 * treeScale, -7 * treeScale, 2 * treeScale, 7 * treeScale);
+
+          ctx.restore();
+        }
+      }
+
+      // Elevated railway viaduct & passing trains (always visible on city / winter / industrial maps)
+      if (curMap !== 'highway') {
+        const railY = horizonY - 108 * u;
+        const pierGap = 270 * u;
+        // Concrete support piers
+        for (let k = -1; k < W / pierGap + 2; k++) {
+          const pierX = k * pierGap - ((sim.off * 0.34) % pierGap) + 40 * u;
+          ctx.fillStyle = isNight ? '#1b2434' : '#64748b';
+          ctx.fillRect(pierX, railY + 9 * u, 13 * u, horizonY - railY - 7 * u);
+          ctx.fillStyle = isNight ? '#28354a' : '#7b8aa0';
+          ctx.fillRect(pierX - 5 * u, railY + 6 * u, 23 * u, 6 * u);
+        }
+        // Viaduct girder & rail deck
+        ctx.fillStyle = isNight ? '#222d40' : '#475569';
+        ctx.fillRect(-40, railY, W + 80, 10 * u);
+        ctx.fillStyle = isNight ? '#334155' : '#94a3b8';
+        ctx.fillRect(-40, railY - 2 * u, W + 80, 2.5 * u);
+        // Overhead catenary poles
+        for (let k = -1; k < W / pierGap + 2; k++) {
+          const mastX = k * pierGap - ((sim.off * 0.34) % pierGap) + 45 * u;
+          ctx.fillStyle = isNight ? '#334155' : '#475569';
+          ctx.fillRect(mastX, railY - 38 * u, 2.4 * u, 38 * u);
+          ctx.fillRect(mastX - 2 * u, railY - 36 * u, 8 * u, 2 * u);
+        }
+        ctx.strokeStyle = isNight ? 'rgba(148,163,184,0.35)' : 'rgba(51,65,85,0.45)';
+        ctx.lineWidth = 1.2 * u;
+        ctx.beginPath();
+        ctx.moveTo(-40, railY - 34 * u);
+        ctx.lineTo(W + 40, railY - 34 * u);
+        ctx.stroke();
+
+        if (sim.train.active) {
+          const isExpress = sim.train.kind === 'express';
+          const trX = sim.train.x;
+          const dir = sim.train.dir;
+          const cars = sim.train.cars;
+          const carW = 90 * u;
+          const carGap = 8 * u;
+          const carH = 26 * u;
+          const noseW = 104 * u;
+          const trainTop = railY - carH - 3 * u;
+
+          const bodyMain = isExpress
+            ? isNight
+              ? '#e2e8f0'
+              : '#f8fafc'
+            : isNight
+              ? '#64748b'
+              : '#cbd5e1';
+          const stripeColor = isExpress ? '#ef4444' : '#0ea5e9';
+
+          // Passenger cars + locomotive ordered by direction
+          const totalUnits = cars + 1;
+          for (let ui = 0; ui < totalUnits; ui++) {
+            const isLoco = (dir === -1 && ui === 0) || (dir === 1 && ui === totalUnits - 1);
+            let ux = trX;
+            if (dir === -1) {
+              ux = ui === 0 ? trX : trX + noseW + carGap + (ui - 1) * (carW + carGap);
+            } else {
+              ux = trX + ui * (carW + carGap);
+            }
+            const uw = isLoco ? noseW : carW;
+            if (ux + uw < -60 * u || ux > W + 60 * u) continue;
+
+            // Bogies / wheels on track
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(ux + 12 * u, railY - 4 * u, 18 * u, 4 * u);
+            ctx.fillRect(ux + uw - 30 * u, railY - 4 * u, 18 * u, 4 * u);
+
+            // Car body or sloped aerodynamic locomotive
+            ctx.fillStyle = bodyMain;
+            ctx.beginPath();
+            if (isLoco) {
+              if (dir === -1) {
+                ctx.moveTo(ux + uw, trainTop);
+                ctx.lineTo(ux + 24 * u, trainTop);
+                ctx.quadraticCurveTo(ux + 3 * u, trainTop + 4 * u, ux, trainTop + carH);
+                ctx.lineTo(ux + uw, trainTop + carH);
+              } else {
+                ctx.moveTo(ux, trainTop);
+                ctx.lineTo(ux + uw - 24 * u, trainTop);
+                ctx.quadraticCurveTo(ux + uw - 3 * u, trainTop + 4 * u, ux + uw, trainTop + carH);
+                ctx.lineTo(ux, trainTop + carH);
+              }
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              ctx.roundRect(ux, trainTop, uw, carH, 3 * u);
+              ctx.fill();
+            }
+
+            // Livery stripe
+            ctx.fillStyle = stripeColor;
+            const stripePadL = isLoco && dir === -1 ? 6 * u : 0;
+            const stripePadR = isLoco && dir === 1 ? 6 * u : 0;
+            ctx.fillRect(
+              ux + stripePadL,
+              trainTop + carH * 0.62,
+              uw - stripePadL - stripePadR,
+              4.2 * u
+            );
+
+            // Roof AC / pantograph
+            ctx.fillStyle = isNight ? '#334155' : '#64748b';
+            ctx.fillRect(ux + uw * 0.28, trainTop - 3 * u, uw * 0.36, 3 * u);
+            if (!isLoco && ui % 2 === 1) {
+              ctx.strokeStyle = '#94a3b8';
+              ctx.lineWidth = 1.4 * u;
+              ctx.beginPath();
+              ctx.moveTo(ux + uw * 0.5, trainTop - 3 * u);
+              ctx.lineTo(ux + uw * 0.44, railY - 34 * u);
+              ctx.lineTo(ux + uw * 0.56, railY - 34 * u);
+              ctx.stroke();
+            }
+
+            // Warmly illuminated passenger windows
+            ctx.fillStyle = isNight ? '#fde68a' : '#1e293b';
+            const winStart = isLoco && dir === -1 ? 26 * u : 9 * u;
+            const winEnd = uw - (isLoco && dir === 1 ? 26 * u : 9 * u);
+            for (let wx = winStart; wx < winEnd - 10 * u; wx += 14 * u) {
+              ctx.fillRect(ux + wx, trainTop + 5.5 * u, 9.5 * u, 7.5 * u);
+            }
+
+            // Headlight beam & tail lights
+            if (isLoco) {
+              const noseX = dir === -1 ? ux + 2 * u : ux + uw - 2 * u;
+              const lampY = trainTop + carH - 6 * u;
+              ctx.fillStyle = '#fef08a';
+              ctx.beginPath();
+              ctx.arc(noseX, lampY, 3 * u, 0, Math.PI * 2);
+              ctx.fill();
+
+              const beamLen = 130 * u * dir;
+              const beam = ctx.createLinearGradient(noseX, lampY, noseX + beamLen, lampY);
+              beam.addColorStop(0, isNight ? 'rgba(254, 240, 138, 0.55)' : 'rgba(254, 240, 138, 0.25)');
+              beam.addColorStop(1, 'rgba(254, 240, 138, 0)');
+              ctx.fillStyle = beam;
+              ctx.beginPath();
+              ctx.moveTo(noseX, lampY - 2 * u);
+              ctx.lineTo(noseX + beamLen, lampY - 20 * u);
+              ctx.lineTo(noseX + beamLen, lampY + 14 * u);
+              ctx.lineTo(noseX, lampY + 2 * u);
+              ctx.closePath();
+              ctx.fill();
+            } else if ((dir === -1 && ui === totalUnits - 1) || (dir === 1 && ui === 0)) {
+              const tailX = dir === -1 ? ux + uw - 2 * u : ux + 2 * u;
+              ctx.fillStyle = '#ef4444';
+              ctx.beginPath();
+              ctx.arc(tailX, trainTop + carH - 6 * u, 2.4 * u, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            // Accordion coupler between cars
+            if (ui < totalUnits - 1) {
+              ctx.fillStyle = '#1e293b';
+              ctx.fillRect(ux + uw, trainTop + 4 * u, carGap, carH - 6 * u);
+            }
           }
         }
       }
@@ -2592,12 +3844,45 @@ export const GameCanvas = memo(function GameCanvas({
       // 3) Asphalt road (color adapts cleanly to Map + Day/Night)
       ctx.fillStyle = isNight
         ? curMap === 'industrial'
-          ? '#1a1d24'
-          : '#212630'
+          ? '#181b22'
+          : isWinter
+            ? '#161e2b'
+            : '#1b202b'
         : curMap === 'industrial'
           ? '#393d44'
-          : '#45494f';
+          : isWinter
+            ? '#333d4b'
+            : '#42474f';
       ctx.fillRect(-140, roadTopY, W + 280, roadH);
+
+      // Subtle wet-asphalt lamp & neon sheen reflections at Night
+      if (isNight) {
+        const reflGap =
+          curMap === 'city' || isWinter ? 230 * u : curMap === 'highway' ? 320 * u : 310 * u;
+        const reflSpeed =
+          curMap === 'city' || isWinter ? 0.62 : curMap === 'highway' ? 0.72 : 0.65;
+        for (let k = -1; k < W / reflGap + 2; k++) {
+          const rx = k * reflGap - ((sim.off * reflSpeed) % reflGap) + 22 * u;
+          const rg = ctx.createRadialGradient(rx, roadTopY + roadH * 0.42, 4 * u, rx, roadTopY + roadH * 0.42, 68 * u);
+          if (curMap === 'highway') {
+            rg.addColorStop(0, 'rgba(130, 220, 255, 0.14)');
+            rg.addColorStop(1, 'rgba(130, 220, 255, 0)');
+          } else if (isWinter) {
+            rg.addColorStop(0, k % 2 === 0 ? 'rgba(147, 210, 255, 0.18)' : 'rgba(255, 222, 148, 0.15)');
+            rg.addColorStop(1, 'rgba(147, 210, 255, 0)');
+          } else if (curMap === 'city') {
+            rg.addColorStop(0, k % 2 === 0 ? 'rgba(255, 208, 118, 0.16)' : 'rgba(96, 198, 255, 0.12)');
+            rg.addColorStop(1, 'rgba(255, 208, 118, 0)');
+          } else {
+            rg.addColorStop(0, 'rgba(255, 224, 160, 0.13)');
+            rg.addColorStop(1, 'rgba(255, 224, 160, 0)');
+          }
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.ellipse(rx, roadTopY + roadH * 0.42, 68 * u, roadH * 0.34, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
 
       // High-speed asphalt grain streaks (clean, non-overpowering speed cue)
       const streakStretch = 1 + speedFactor * 2.5 + hyperSpeed * 2.2;
@@ -2635,6 +3920,16 @@ export const GameCanvas = memo(function GameCanvas({
         ctx.fillStyle = isNight ? 'rgba(255, 209, 64, 0.72)' : '#eab308';
         ctx.fillRect(-140, H * 0.692 + roadShift, W + 280, 3 * u);
         ctx.fillRect(-140, H * 0.706 + roadShift, W + 280, 3 * u);
+      } else if (isWinter) {
+        // Icy white frost edge & crisp dashed road divider
+        ctx.fillStyle = isNight ? 'rgba(203, 228, 252, 0.72)' : '#f1f7fd';
+        ctx.fillRect(-140, H * 0.54 + roadShift, W + 280, 4.5 * u);
+        ctx.fillStyle = isNight ? 'rgba(226, 240, 255, 0.8)' : '#f8fafc';
+        const dashGap = 160 * u;
+        const dashLen = (90 + speedFactor * 34 + hyperSpeed * 28) * u;
+        for (let k = -2; k < W / dashGap + 3; k++) {
+          ctx.fillRect(k * dashGap - (sim.off % dashGap), H * 0.7 + roadShift, dashLen, 6 * u);
+        }
       } else {
         ctx.fillStyle = isNight ? '#b59d1f' : '#e8d02a';
         ctx.fillRect(-140, H * 0.54 + roadShift, W + 280, 4 * u);
@@ -2652,13 +3947,22 @@ export const GameCanvas = memo(function GameCanvas({
           ? '#1e2129'
           : curMap === 'highway'
             ? '#192230'
-            : '#2b2824'
+            : isWinter
+              ? '#2c3b52'
+              : '#2b2824'
         : curMap === 'industrial'
           ? '#656c75'
           : curMap === 'highway'
             ? '#647280'
-            : '#9c8356';
+            : isWinter
+              ? '#e4eef8'
+              : '#9c8356';
       ctx.fillRect(-140, vergeY, W + 280, Math.max(40, H - vergeY + 140));
+      if (isWinter) {
+        // Soft roadside snowbank ridge along foreground shoulder
+        ctx.fillStyle = isNight ? 'rgba(186, 214, 244, 0.42)' : '#ffffff';
+        ctx.fillRect(-140, vergeY, W + 280, 5.5 * u);
+      }
 
       if (curMode === 'crash' && sim.crashScooter.active) {
         const cs = sim.crashScooter;
@@ -2682,16 +3986,19 @@ export const GameCanvas = memo(function GameCanvas({
         // Articulated ragdoll rider with motocross helmet
         drawRagdoll(s, sim.ragdoll);
       } else {
-        // Ground shadow (shifts slightly as front wheel lifts)
+        // Ground shadow (shifts slightly as front wheel lifts; scooter stays planted when rider jumps)
         const liftFactor = Math.max(0.45, Math.cos((sim.a * Math.PI) / 180));
-        const shadowSpan = m.frontWheelX * scScale * 0.62 * liftFactor;
-        ctx.fillStyle = isNight ? 'rgba(0,0,0,0.48)' : 'rgba(0,0,0,0.34)';
+        const jumpShadowScale = Math.max(0.74, 1 - sim.jumpY / 380);
+        const shadowSpan = m.frontWheelX * scScale * 0.62 * liftFactor * jumpShadowScale;
+        ctx.fillStyle = isNight
+          ? `rgba(0,0,0,${(0.48 * jumpShadowScale).toFixed(2)})`
+          : `rgba(0,0,0,${(0.34 * jumpShadowScale).toFixed(2)})`;
         ctx.beginPath();
         ctx.ellipse(
           pivotX + shadowSpan * 0.78,
           ry + 2 * scScale,
-          Math.max(40 * scScale, shadowSpan * 1.15),
-          8 * scScale,
+          Math.max(24 * scScale, shadowSpan * 1.15),
+          8 * scScale * jumpShadowScale,
           0,
           0,
           Math.PI * 2
@@ -2710,7 +4017,11 @@ export const GameCanvas = memo(function GameCanvas({
                   scScale *
                   liftFactor
               : pivotX + shadowSpan * 0.75;
-          const poolW = (isNight ? (s.seated ? 96 : 118) : s.seated ? 76 : 92) * scScale * liftFactor;
+          const poolW =
+            (isNight ? (s.seated ? 96 : 118) : s.seated ? 76 : 92) *
+            scScale *
+            liftFactor *
+            (0.6 + 0.4 * jumpShadowScale);
           const poolH = (isNight ? 18 : 13) * scScale;
           const glowGrad = ctx.createRadialGradient(
             poolCenterX,
@@ -2764,7 +4075,113 @@ export const GameCanvas = memo(function GameCanvas({
           ctx.fill();
         }
 
-        // Scooter + Rider (pivoting around rear wheel axle, with high-RPM burnout vibration & nose-down press)
+        // Collectible gift box lying on the asphalt road (spawns at 1,000m milestones)
+        if (curMode === 'play' && sim.gift.active) {
+          const gx = sim.gift.x;
+          const gs = Math.max(0.85 * u, scScale * 1.05);
+          const gy = ry + 1.5 * scScale;
+          const pulse = 0.5 + 0.5 * Math.sin(sim.gift.bobPhase * 1.8);
+          const boxW = 38 * gs;
+          const boxH = 29 * gs;
+
+          // Warm golden road glow halo
+          const giftGlow = ctx.createRadialGradient(
+            gx,
+            gy - boxH * 0.45,
+            4 * gs,
+            gx,
+            gy - boxH * 0.45,
+            (46 + pulse * 10) * gs
+          );
+          giftGlow.addColorStop(0, `rgba(255, 211, 77, ${(isNight ? 0.58 : 0.36) + pulse * 0.14})`);
+          giftGlow.addColorStop(0.55, `rgba(255, 138, 43, ${(isNight ? 0.24 : 0.14) + pulse * 0.06})`);
+          giftGlow.addColorStop(1, 'rgba(255, 211, 77, 0)');
+          ctx.fillStyle = giftGlow;
+          ctx.beginPath();
+          ctx.ellipse(gx, gy - 4 * gs, 46 * gs, 22 * gs, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Ground contact shadow
+          ctx.fillStyle = isNight ? 'rgba(0, 0, 0, 0.58)' : 'rgba(0, 0, 0, 0.36)';
+          ctx.beginPath();
+          ctx.ellipse(gx + 2 * gs, gy + 2 * gs, boxW * 0.66, 6.5 * gs, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Slightly tilted wrapped gift box resting on the asphalt
+          ctx.save();
+          ctx.translate(gx, gy);
+          ctx.rotate(-0.08 + Math.sin(sim.gift.bobPhase * 0.9) * 0.025);
+
+          // Main box body
+          const boxGrad = ctx.createLinearGradient(-boxW * 0.5, -boxH, boxW * 0.5, 0);
+          boxGrad.addColorStop(0, '#fb7185');
+          boxGrad.addColorStop(0.45, '#e11d48');
+          boxGrad.addColorStop(1, '#9f1239');
+          ctx.fillStyle = boxGrad;
+          ctx.beginPath();
+          ctx.roundRect(-boxW * 0.5, -boxH, boxW, boxH, 4 * gs);
+          ctx.fill();
+
+          // 3D right side shading bevel
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+          ctx.beginPath();
+          ctx.roundRect(boxW * 0.22, -boxH, boxW * 0.28, boxH, [0, 4 * gs, 4 * gs, 0]);
+          ctx.fill();
+
+          // Vertical golden satin ribbon
+          const ribGrad = ctx.createLinearGradient(-5 * gs, -boxH, 5 * gs, 0);
+          ribGrad.addColorStop(0, '#fef08a');
+          ribGrad.addColorStop(0.5, '#facc15');
+          ribGrad.addColorStop(1, '#d97706');
+          ctx.fillStyle = ribGrad;
+          ctx.fillRect(-4.5 * gs, -boxH, 9 * gs, boxH);
+          // Horizontal satin ribbon
+          ctx.fillRect(-boxW * 0.5, -boxH * 0.54, boxW, 6.5 * gs);
+
+          // Overhanging lid
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+          ctx.fillRect(-boxW * 0.52, -boxH + 7 * gs, boxW * 1.04, 3 * gs);
+          const lidGrad = ctx.createLinearGradient(-boxW * 0.54, -boxH - 4 * gs, boxW * 0.54, -boxH + 8 * gs);
+          lidGrad.addColorStop(0, '#fda4af');
+          lidGrad.addColorStop(0.4, '#f43f5e');
+          lidGrad.addColorStop(1, '#be123c');
+          ctx.fillStyle = lidGrad;
+          ctx.beginPath();
+          ctx.roundRect(-boxW * 0.55, -boxH - 3.5 * gs, boxW * 1.1, 10.5 * gs, 3.5 * gs);
+          ctx.fill();
+          ctx.fillStyle = ribGrad;
+          ctx.fillRect(-5 * gs, -boxH - 3.5 * gs, 10 * gs, 10.5 * gs);
+
+          // Golden ribbon bow on top
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3 * gs;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.ellipse(-6.5 * gs, -boxH - 7 * gs, 6.5 * gs, 4 * gs, -0.35, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.ellipse(6.5 * gs, -boxH - 7 * gs, 6.5 * gs, 4 * gs, 0.35, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(0, -boxH - 5 * gs, 3.4 * gs, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.restore();
+
+          // Floating pickup label above gift
+          const tagY = gy - boxH - (19 + Math.sin(sim.gift.bobPhase) * 3.5) * gs;
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+          ctx.shadowBlur = 4 * gs;
+          ctx.fillStyle = '#ffd34d';
+          ctx.font = `900 ${12.5 * gs}px "Rubik", system-ui, sans-serif`;
+          ctx.fillText('🎁 ПОДАРОК!', gx, tagY);
+          ctx.restore();
+        }
+
+        // Scooter + Rider (scooter stays planted on asphalt while rider body jumps upward)
         const boVibX = sim.burnout > 0.05 ? (Math.random() - 0.5) * 2.4 * sim.burnout * scScale : 0;
         const boVibY = sim.burnout > 0.05 ? (Math.random() - 0.5) * 1.8 * sim.burnout * scScale : 0;
         ctx.save();
@@ -3100,11 +4517,14 @@ export const GameCanvas = memo(function GameCanvas({
           ctx.fillRect(bx, byBand - 44 * u, bandW, 88 * u);
         }
         ctx.restore();
-      } else if (curWeather === 'snow') {
+      } else if (curWeather === 'snow' || (isWinter && curWeather === 'clear')) {
+        const gentleWinterFlurries = isWinter && curWeather === 'clear';
         ctx.save();
-        ctx.fillStyle = isNight ? 'rgba(16, 28, 48, 0.14)' : 'rgba(225, 240, 255, 0.12)';
+        ctx.fillStyle = isNight ? 'rgba(16, 28, 48, 0.14)' : 'rgba(225, 240, 255, 0.10)';
         ctx.fillRect(0, 0, W, H);
-        for (const fl of WEATHER_FLAKES) {
+        const step = gentleWinterFlurries ? 2 : 1;
+        for (let fi = 0; fi < WEATHER_FLAKES.length; fi += step) {
+          const fl = WEATHER_FLAKES[fi];
           const sx =
             (((fl.xFrac * W -
               sim.camX * 0.14 +
@@ -3186,15 +4606,22 @@ export const GameCanvas = memo(function GameCanvas({
         ctx.font = `700 ${21 * u}px "Rubik", system-ui, sans-serif`;
         ctx.fillText(`угол ${Math.round(sim.a)}°${zoneLabel}`, W / 2, by - 13 * u);
 
-        // Coins counter (top-left) + VIP x2 badge when active
+        // Coins counter + distance (top-left) + VIP x2 badge when active
         ctx.textAlign = 'left';
         ctx.fillStyle = '#ffffff';
         ctx.font = `700 ${22 * u}px "JetBrains Mono", monospace`;
         ctx.fillText(`🪙 ${Math.floor(coinsRef.current).toLocaleString('ru-RU')}`, 16 * u, 40 * u);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
+        ctx.font = `700 ${13 * u}px "JetBrains Mono", monospace`;
+        ctx.fillText(
+          `${Math.floor(sim.runDistM).toLocaleString('ru-RU')} м`,
+          18 * u,
+          vipRef.current ? 78 * u : 60 * u
+        );
         if (vipRef.current) {
           ctx.fillStyle = '#ffd34d';
           ctx.font = `800 ${13 * u}px "Rubik", system-ui, sans-serif`;
-          ctx.fillText('👑 VIP ×2 МОНЕТЫ', 18 * u, 60 * u);
+          ctx.fillText('👑 VIP ×2 МОНЕТЫ', 18 * u, 59 * u);
         }
         ctx.restore();
 
@@ -3207,7 +4634,7 @@ export const GameCanvas = memo(function GameCanvas({
         const sweep = Math.PI * 1.44;
         const effGaugeMax = getEffectiveScooterStats(
           s,
-          hasVescRef.current,
+          vescIdRef.current,
           hasSecondMotorRef.current,
           akbIdRef.current
         ).maxKmh;
@@ -3393,7 +4820,9 @@ export const GameCanvas = memo(function GameCanvas({
           ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
           ctx.shadowBlur = 6 * u;
           ctx.fillStyle = msg.color || '#6dff8a';
-          ctx.font = `800 ${36 * u}px "JetBrains Mono", monospace`;
+          const baseMsgSize = msg.t.length > 14 ? 26 * u : 36 * u;
+          const fittedMsgSize = Math.min(baseMsgSize, (W * 0.88) / Math.max(8, msg.t.length * 0.58));
+          ctx.font = `800 ${fittedMsgSize}px "JetBrains Mono", monospace`;
           ctx.fillText(msg.t, W / 2, H * 0.4 - (1.25 - msg.l) * 60 * u);
           ctx.restore();
         }
@@ -3420,6 +4849,7 @@ export const GameCanvas = memo(function GameCanvas({
     rafId = requestAnimationFrame(loop);
 
     return () => {
+      collectGiftAtClientRef.current = null;
       sound.stopMotor();
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
@@ -3432,6 +4862,9 @@ export const GameCanvas = memo(function GameCanvas({
   return (
     <canvas
       ref={canvasRef}
+      onPointerDown={(e) => {
+        collectGiftAtClientRef.current?.(e.clientX, e.clientY);
+      }}
       className="block w-full h-full"
       aria-label="Игровое поле Стант на самокате"
     />

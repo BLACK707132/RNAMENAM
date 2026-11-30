@@ -233,7 +233,7 @@ export function HelmetMenu({
                   </div>
                   <div className="text-xs text-white/70">
                     {result.isDuplicate
-                      ? `Уже есть в коллекции · возврат +${HELMET_DUPLICATE_REFUND.toLocaleString('ru-RU')} монет`
+                      ? `Уже есть в коллекции · возврат +${HELMET_DUPLICATE_REFUND.toLocaleString('ru-RU')} блексов`
                       : `Новый шлем (${result.helmet.rarityLabel})!`}
                   </div>
                 </div>

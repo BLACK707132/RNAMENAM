@@ -1,7 +1,9 @@
 import {
   getScooter,
+  hasScooterPaint,
   type ScooterId,
   type ScooterPaint,
+  type ScooterSpec,
 } from '../data/scooters';
 
 interface ArmKeep {
@@ -25,7 +27,7 @@ interface FenderArcKeep {
   minR: number; // fraction of R
 }
 
-export type WheelRotorStyle = 'none' | 'g2pro_disc' | 'rim_bolts' | 'moto_spokes';
+export type WheelRotorStyle = 'none' | 'g2pro_disc' | 'rim_bolts' | 'moto_spokes' | 'nerpa_hub';
 
 export interface WheelCircleSpec {
   cx: number; // normalized 0..1 of image width
@@ -50,6 +52,8 @@ export interface WheelCircleSpec {
   preserveKnobby?: boolean;
   /** Preferred unoccluded sector center angle (deg) for sharp real-rotor/spoke/knobby extraction */
   sectorDeg?: number;
+  /** Optional visual scale multiplier when drawing the extracted circular wheel */
+  drawScale?: number;
   arms: ArmKeep[];
   caliper?: CaliperKeep;
   fender?: FenderArcKeep;
@@ -93,59 +97,94 @@ export const SCOOTER_WHEEL_CONFIGS: Record<ScooterId, ScooterWheelConfig> = {
       fender: { startDeg: -168, endDeg: -38, minR: 0.90 },
     },
   },
+  xiaomi: {
+    rear: {
+      cx: 0.1040,
+      cy: 0.8975,
+      rH: 0.0870,
+      drawScale: 1.09,
+      ellipseX: 0.98,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 110,
+      arms: [{ deg: -3, halfW: 0.28, len: 1.48 }],
+      fender: { startDeg: -170, endDeg: -22, minR: 0.92 },
+    },
+    front: {
+      cx: 0.8858,
+      cy: 0.8980,
+      rH: 0.0865,
+      drawScale: 1.10,
+      ellipseX: 0.95,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 125,
+      arms: [
+        { deg: -72, halfW: 0.34, len: 1.38 },
+        { deg: 22, halfW: 0.28, len: 0.70 },
+      ],
+      fender: { startDeg: -165, endDeg: -35, minR: 0.92 },
+    },
+  },
   g2: {
     rear: {
-      cx: 0.1274,
-      cy: 0.8892,
-      rH: 0.1012,
+      cx: 0.1214,
+      cy: 0.8961,
+      rH: 0.1020,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.2,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.58,
       cleanInnerR: 0.60,
-      arms: [{ deg: -18, halfW: 0.25 }],
+      arms: [
+        { deg: -4, halfW: 0.42 },
+        { deg: -22, halfW: 0.30 },
+      ],
       fender: { startDeg: -175, endDeg: -85, minR: 0.74 },
     },
     front: {
-      cx: 0.8862,
-      cy: 0.8887,
-      rH: 0.1018,
+      cx: 0.8920,
+      cy: 0.8948,
+      rH: 0.1033,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.2,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.57,
       cleanInnerR: 0.59,
-      arms: [{ deg: -158, halfW: 0.24 }],
+      arms: [{ deg: -158, halfW: 0.30, len: 1.32 }],
+      fender: { startDeg: -152, endDeg: -42, minR: 0.86 },
     },
   },
   gm: {
     rear: {
-      cx: 0.1128,
-      cy: 0.8948,
-      rH: 0.0972,
+      cx: 0.1051,
+      cy: 0.9032,
+      rH: 0.0949,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.60,
       cleanInnerR: 0.62,
-      arms: [{ deg: -10, halfW: 0.27 }],
+      arms: [{ deg: -8, halfW: 0.34, len: 1.32 }],
       caliper: { deg: -92, dist: 0.56, rad: 0.32 },
       fender: { startDeg: -165, endDeg: -35, minR: 0.85 },
     },
     front: {
-      cx: 0.8971,
-      cy: 0.8995,
-      rH: 0.0986,
+      cx: 0.9092,
+      cy: 0.8906,
+      rH: 0.1075,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.57,
       cleanInnerR: 0.59,
-      arms: [{ deg: -156, halfW: 0.26 }],
+      arms: [{ deg: -155, halfW: 0.30, len: 1.32 }],
       fender: { startDeg: -150, endDeg: -40, minR: 0.85 },
     },
   },
@@ -175,6 +214,35 @@ export const SCOOTER_WHEEL_CONFIGS: Record<ScooterId, ScooterWheelConfig> = {
       cleanInnerR: 0.57,
       arms: [{ deg: -98, halfW: 0.24 }],
       fender: { startDeg: -170, endDeg: -26, minR: 0.90 },
+    },
+  },
+  ec02: {
+    rear: {
+      cx: 0.1850,
+      cy: 0.8426,
+      rH: 0.1484,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 135,
+      arms: [
+        { deg: 0, halfW: 0.32, len: 1.35 },
+        { deg: -56, halfW: 0.24, len: 1.32 },
+      ],
+      fender: { startDeg: -175, endDeg: -18, minR: 0.90 },
+    },
+    front: {
+      cx: 0.8585,
+      cy: 0.8537,
+      rH: 0.1472,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 110,
+      arms: [{ deg: -116, halfW: 0.28, len: 1.36 }],
+      fender: { startDeg: -160, endDeg: -38, minR: 0.88 },
     },
   },
   g77: {
@@ -352,125 +420,149 @@ export const SCOOTER_WHEEL_CONFIGS: Record<ScooterId, ScooterWheelConfig> = {
   },
   f3: {
     rear: {
-      cx: 0.1095,
-      cy: 0.8992,
-      rH: 0.0985,
+      cx: 0.1121,
+      cy: 0.8955,
+      rH: 0.1008,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
-      rotorStyle: 'g2pro_disc',
-      rotorScale: 0.56,
-      cleanInnerR: 0.58,
-      arms: [{ deg: -21, halfW: 0.27 }],
+      rotorStyle: 'rim_bolts',
+      arms: [{ deg: -21, halfW: 0.46 }],
       fender: { startDeg: -165, endDeg: -32, minR: 0.86 },
     },
     front: {
-      cx: 0.8942,
-      cy: 0.8994,
-      rH: 0.0987,
+      cx: 0.8983,
+      cy: 0.9020,
+      rH: 0.0906,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
-      rotorStyle: 'g2pro_disc',
-      rotorScale: 0.56,
-      cleanInnerR: 0.58,
-      arms: [{ deg: -157, halfW: 0.27 }],
-      fender: { startDeg: -145, endDeg: -38, minR: 0.86 },
+      rotorStyle: 'rim_bolts',
+      arms: [{ deg: -156, halfW: 0.34, len: 1.32 }],
+      fender: { startDeg: -150, endDeg: -38, minR: 0.86 },
     },
   },
   g2max: {
     rear: {
-      cx: 0.1045,
-      cy: 0.8995,
-      rH: 0.0986,
-      ellipseX: 1.0,
+      cx: 0.1022,
+      cy: 0.8935,
+      rH: 0.1046,
+      ellipseX: 0.973,
       symmetryDeg: 60,
-      hubKeepR: 0.2,
+      hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
-      rotorScale: 0.58,
-      cleanInnerR: 0.60,
-      arms: [{ deg: -24, halfW: 0.25 }],
-      caliper: { deg: -92, dist: 0.56, rad: 0.28 },
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -22, halfW: 0.34, len: 1.35 }],
     },
     front: {
-      cx: 0.8945,
-      cy: 0.8991,
-      rH: 0.0991,
-      ellipseX: 1.0,
+      cx: 0.8950,
+      cy: 0.8935,
+      rH: 0.1046,
+      ellipseX: 0.982,
       symmetryDeg: 60,
-      hubKeepR: 0.2,
+      hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
-      rotorScale: 0.57,
-      cleanInnerR: 0.59,
-      arms: [{ deg: -152, halfW: 0.25 }],
-      caliper: { deg: -102, dist: 0.52, rad: 0.23 },
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -145, halfW: 0.36, len: 1.35 }],
     },
   },
   teverun: {
     rear: {
-      cx: 0.1077,
-      cy: 0.9064,
-      rH: 0.0908,
-      ellipseX: 1.004,
+      cx: 0.1093,
+      cy: 0.9103,
+      rH: 0.0879,
+      ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.58,
       cleanInnerR: 0.60,
       arms: [
-        { deg: -12, halfW: 0.30 },
-        { deg: -145, halfW: 0.20 },
+        { deg: -12, halfW: 0.48 },
+        { deg: -145, halfW: 0.22 },
       ],
       caliper: { deg: -88, dist: 0.56, rad: 0.32 },
       fender: { startDeg: 168, endDeg: -30, minR: 0.86 },
     },
     front: {
-      cx: 0.9016,
-      cy: 0.9073,
-      rH: 0.0919,
-      ellipseX: 0.986,
+      cx: 0.9022,
+      cy: 0.9060,
+      rH: 0.0903,
+      ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.58,
       cleanInnerR: 0.60,
-      arms: [{ deg: -156, halfW: 0.28 }],
-      caliper: { deg: -108, dist: 0.54, rad: 0.28 },
-      fender: { startDeg: -145, endDeg: -40, minR: 0.87 },
+      arms: [{ deg: -154, halfW: 0.30, len: 1.32 }],
+      fender: { startDeg: -152, endDeg: -40, minR: 0.87 },
     },
   },
   g2ultra: {
     rear: {
-      cx: 0.1207,
-      cy: 0.9019,
-      rH: 0.0972,
+      cx: 0.1209,
+      cy: 0.8978,
+      rH: 0.1003,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.56,
       cleanInnerR: 0.58,
-      arms: [{ deg: -15, halfW: 0.25 }],
+      arms: [{ deg: -15, halfW: 0.42 }],
       fender: { startDeg: -162, endDeg: -42, minR: 0.8 },
     },
     front: {
       cx: 0.8946,
-      cy: 0.9031,
-      rH: 0.095,
+      cy: 0.9020,
+      rH: 0.0962,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.56,
       cleanInnerR: 0.58,
-      arms: [{ deg: -150, halfW: 0.25 }],
+      arms: [{ deg: -156, halfW: 0.30, len: 1.32 }],
+      fender: { startDeg: -148, endDeg: -38, minR: 0.86 },
+    },
+  },
+  nerpa: {
+    rear: {
+      cx: 0.1055,
+      cy: 0.8926,
+      rH: 0.1000,
+      ellipseX: 0.972,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      preserveKnobby: true,
+      sectorDeg: 145,
+      rotorStyle: 'nerpa_hub',
+      cleanInnerR: 0.63,
+      arms: [{ deg: -14, halfW: 0.25, len: 1.30 }],
+      fender: { startDeg: -165, endDeg: -45, minR: 0.88 },
+    },
+    front: {
+      cx: 0.9102,
+      cy: 0.8889,
+      rH: 0.0963,
+      ellipseX: 0.855,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      preserveKnobby: true,
+      sectorDeg: 22,
+      rotorStyle: 'nerpa_hub',
+      cleanInnerR: 0.63,
+      arms: [{ deg: -164, halfW: 0.24, len: 1.38 }],
+      fender: { startDeg: -142, endDeg: -45, minR: 0.90 },
     },
   },
   g2pro: {
     rear: {
-      cx: 0.1673,
-      cy: 0.8909,
-      rH: 0.1012,
+      cx: 0.1674,
+      cy: 0.8907,
+      rH: 0.1019,
       ellipseX: 1.015,
       symmetryDeg: 60,
       hubKeepR: 0.22,
@@ -481,9 +573,9 @@ export const SCOOTER_WHEEL_CONFIGS: Record<ScooterId, ScooterWheelConfig> = {
       caliper: { deg: -88, dist: 0.56, rad: 0.30 },
     },
     front: {
-      cx: 0.8893,
-      cy: 0.8891,
-      rH: 0.1053,
+      cx: 0.8908,
+      cy: 0.8923,
+      rH: 0.1021,
       ellipseX: 0.990,
       symmetryDeg: 60,
       hubKeepR: 0.22,
@@ -496,60 +588,210 @@ export const SCOOTER_WHEEL_CONFIGS: Record<ScooterId, ScooterWheelConfig> = {
   },
   thunder3: {
     rear: {
-      cx: 0.1326,
-      cy: 0.8903,
-      rH: 0.1022,
-      ellipseX: 0.990,
+      cx: 0.1344,
+      cy: 0.9018,
+      rH: 0.0963,
+      ellipseX: 0.995,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.58,
       cleanInnerR: 0.60,
-      arms: [{ deg: -40, halfW: 0.26 }],
+      arms: [{ deg: -40, halfW: 0.30 }],
       caliper: { deg: -102, dist: 0.56, rad: 0.28 },
       fender: { startDeg: -175, endDeg: -45, minR: 0.86 },
     },
     front: {
-      cx: 0.8855,
-      cy: 0.8926,
-      rH: 0.0988,
-      ellipseX: 1.008,
+      cx: 0.8861,
+      cy: 0.9053,
+      rH: 0.0929,
+      ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.21,
       rotorStyle: 'g2pro_disc',
       rotorScale: 0.57,
       cleanInnerR: 0.59,
-      arms: [{ deg: -138, halfW: 0.24 }],
+      arms: [{ deg: -135, halfW: 0.32, len: 1.32 }],
       fender: { startDeg: -145, endDeg: -42, minR: 0.88 },
+    },
+  },
+  g4custom: {
+    rear: {
+      cx: 0.1014,
+      cy: 0.8917,
+      rH: 0.1065,
+      ellipseX: 1.005,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -14, halfW: 0.30, len: 1.35 }],
+      caliper: { deg: -68, dist: 0.56, rad: 0.25 },
+    },
+    front: {
+      cx: 0.8680,
+      cy: 0.8935,
+      rH: 0.1046,
+      ellipseX: 1.018,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -48, halfW: 0.28, len: 1.35 }],
     },
   },
   g4max: {
     rear: {
-      cx: 0.1149,
-      cy: 0.8862,
-      rH: 0.1138,
+      cx: 0.1411,
+      cy: 0.8852,
+      rH: 0.104,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.2,
+      preserveKnobby: true,
       rotorStyle: 'g2pro_disc',
-      rotorScale: 0.58,
-      cleanInnerR: 0.60,
-      arms: [{ deg: -14, halfW: 0.27 }],
-      caliper: { deg: -88, dist: 0.56, rad: 0.25 },
-      fender: { startDeg: -158, endDeg: -55, minR: 0.88 },
+      rotorScale: 0.54,
+      cleanInnerR: 0.56,
+      arms: [{ deg: -15, halfW: 0.36, len: 1.35 }],
+      fender: { startDeg: -160, endDeg: -45, minR: 0.88 },
     },
     front: {
-      cx: 0.8864,
-      cy: 0.8888,
-      rH: 0.1112,
+      cx: 0.8881,
+      cy: 0.8981,
+      rH: 0.1023,
       ellipseX: 1.0,
       symmetryDeg: 60,
       hubKeepR: 0.2,
+      preserveKnobby: true,
       rotorStyle: 'g2pro_disc',
-      rotorScale: 0.58,
-      cleanInnerR: 0.60,
-      arms: [{ deg: -163, halfW: 0.27 }],
-      caliper: { deg: -92, dist: 0.56, rad: 0.25 },
+      rotorScale: 0.54,
+      cleanInnerR: 0.56,
+      arms: [
+        { deg: -154, halfW: 0.36, len: 1.38 },
+        { deg: -95, halfW: 0.22, len: 1.25 },
+      ],
+      caliper: { deg: -32, dist: 0.44, rad: 0.22 },
+      fender: { startDeg: -135, endDeg: -45, minR: 0.90 },
+    },
+  },
+  g5: {
+    rear: {
+      cx: 0.1261,
+      cy: 0.8944,
+      rH: 0.0972,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.46,
+      cleanInnerR: 0.48,
+      arms: [
+        { deg: -24, halfW: 0.32, len: 1.45 },
+        { deg: -150, halfW: 0.16, len: 1.15 },
+      ],
+      fender: { startDeg: -165, endDeg: -38, minR: 0.92 },
+    },
+    front: {
+      cx: 0.8838,
+      cy: 0.8944,
+      rH: 0.0972,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.46,
+      cleanInnerR: 0.48,
+      arms: [{ deg: -98, halfW: 0.28, len: 1.38 }],
+    },
+  },
+  thunder1: {
+    rear: {
+      cx: 0.1265,
+      cy: 0.8787,
+      rH: 0.1139,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 145,
+      arms: [{ deg: -24, halfW: 0.28, len: 1.35 }],
+      fender: { startDeg: -165, endDeg: -42, minR: 0.88 },
+    },
+    front: {
+      cx: 0.8665,
+      cy: 0.8574,
+      rH: 0.1167,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.21,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.54,
+      cleanInnerR: 0.56,
+      arms: [{ deg: -145, halfW: 0.28, len: 1.35 }],
+      caliper: { deg: -55, dist: 0.72, rad: 0.28 },
+      fender: { startDeg: -135, endDeg: -38, minR: 0.88 },
+    },
+  },
+  lx11: {
+    rear: {
+      cx: 0.1208,
+      cy: 0.8907,
+      rH: 0.1037,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.20,
+      preserveKnobby: true,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.54,
+      cleanInnerR: 0.56,
+      sectorDeg: 150,
+      arms: [{ deg: -18, halfW: 0.30, len: 1.38 }],
+      fender: { startDeg: -165, endDeg: -36, minR: 0.88 },
+    },
+    front: {
+      cx: 0.8812,
+      cy: 0.8926,
+      rH: 0.1000,
+      ellipseX: 1.0,
+      symmetryDeg: 60,
+      hubKeepR: 0.20,
+      preserveKnobby: true,
+      rotorStyle: 'rim_bolts',
+      sectorDeg: 25,
+      arms: [{ deg: -92, halfW: 0.24, len: 1.35 }],
+      fender: { startDeg: -155, endDeg: -36, minR: 0.88 },
+    },
+  },
+  g1: {
+    rear: {
+      cx: 0.1034,
+      cy: 0.8863,
+      rH: 0.0874,
+      ellipseX: 1.045,
+      symmetryDeg: 60,
+      hubKeepR: 0.20,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -15, halfW: 0.34, len: 1.38 }],
+      caliper: { deg: -95, dist: 0.48, rad: 0.24 },
+      fender: { startDeg: -165, endDeg: -38, minR: 0.88 },
+    },
+    front: {
+      cx: 0.8897,
+      cy: 0.9074,
+      rH: 0.0874,
+      ellipseX: 1.10,
+      symmetryDeg: 60,
+      hubKeepR: 0.20,
+      rotorStyle: 'g2pro_disc',
+      rotorScale: 0.56,
+      cleanInnerR: 0.58,
+      arms: [{ deg: -150, halfW: 0.34, len: 1.38 }],
+      caliper: { deg: -42, dist: 0.48, rad: 0.22 },
+      fender: { startDeg: -145, endDeg: -36, minR: 0.88 },
     },
   },
 };
@@ -558,8 +800,8 @@ export interface PreparedScooterRig {
   body: HTMLCanvasElement;
   rearWheel: HTMLCanvasElement;
   frontWheel: HTMLCanvasElement;
-  rear: { cx: number; cy: number; rH: number; padScale: number };
-  front: { cx: number; cy: number; rH: number; padScale: number };
+  rear: { cx: number; cy: number; rH: number; padScale: number; drawScale?: number };
+  front: { cx: number; cy: number; rH: number; padScale: number; drawScale?: number };
 }
 
 function normAngleRad(a: number): number {
@@ -762,12 +1004,12 @@ function bakeG2ProWheelDetails(
     ctx.arc(0, 0, discR * 1.03, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2) Brushed-steel ventilated outer brake rotor ring (realistic metallic grey, never harsh white)
+    // 2) Brushed-steel ventilated outer brake rotor ring (realistic metallic gunmetal, zero white glare)
     const steelGrad = ctx.createRadialGradient(0, 0, hubFlangeR, 0, 0, discR);
-    steelGrad.addColorStop(0, '#788290');
-    steelGrad.addColorStop(0.55, '#a8b2bf');
-    steelGrad.addColorStop(0.86, '#bcc5d1');
-    steelGrad.addColorStop(1, '#858f9c');
+    steelGrad.addColorStop(0, '#5c6573');
+    steelGrad.addColorStop(0.55, '#828d9c');
+    steelGrad.addColorStop(0.86, '#939eab');
+    steelGrad.addColorStop(1, '#68717e');
 
     ctx.strokeStyle = steelGrad;
     ctx.lineWidth = Math.max(2, discR - trackIn);
@@ -776,7 +1018,7 @@ function bakeG2ProWheelDetails(
     ctx.stroke();
 
     // 3) 6 curved G2-Pro-style rotor carrier arms connecting hub flange to brake track
-    ctx.strokeStyle = '#9aa4b2';
+    ctx.strokeStyle = '#7c8694';
     ctx.lineWidth = Math.max(1.8, discR * 0.13);
     ctx.lineCap = 'round';
     for (let i = 0; i < 6; i++) {
@@ -949,6 +1191,73 @@ function bakeG2ProWheelDetails(
       ctx.fill();
     }
 
+  } else if (style === 'nerpa_hub') {
+    // Custom White Siberia Nerpa CNC motor wheel: matte-black hub, machined silver rim ring,
+    // 6 brushed-alloy star spokes, ventilated brake track & stainless Torx hub bolts
+    const rimR = R * 0.64;
+    const hubR = R * 0.26;
+
+    // 1) Matte dark motor casing fill up to rim bead
+    ctx.fillStyle = '#12161d';
+    ctx.beginPath();
+    ctx.arc(0, 0, rimR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2) Machined silver-ice rim lip ring (White Siberia signature metallic accent)
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = Math.max(1.8, R * 0.045);
+    ctx.beginPath();
+    ctx.arc(0, 0, rimR * 0.95, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 3) 6 brushed-aluminum radial star ribs so rotation speed reads clearly at all speeds
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = Math.max(1.8, R * 0.075);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (hubR * 0.9), Math.sin(a) * (hubR * 0.9));
+      ctx.lineTo(Math.cos(a + 0.18) * (rimR * 0.84), Math.sin(a + 0.18) * (rimR * 0.84));
+      ctx.stroke();
+    }
+
+    // 4) Brushed-steel vented inner rotor ring
+    const rotorR = R * 0.48;
+    const rotorIn = R * 0.34;
+    ctx.strokeStyle = '#7e8a9a';
+    ctx.lineWidth = Math.max(2, rotorR - rotorIn);
+    ctx.beginPath();
+    ctx.arc(0, 0, (rotorR + rotorIn) * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f131a';
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      ctx.beginPath();
+      ctx.arc(
+        Math.cos(a) * ((rotorR + rotorIn) * 0.5),
+        Math.sin(a) * ((rotorR + rotorIn) * 0.5),
+        Math.max(1.0, R * 0.025),
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    // 5) Center CNC hub cap + 6 stainless bolts
+    ctx.fillStyle = '#1e2530';
+    ctx.beginPath();
+    ctx.arc(0, 0, hubR, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 + Math.PI / 6;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * (hubR * 0.72), Math.sin(a) * (hubR * 0.72), Math.max(1.1, R * 0.03), 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (style === 'rim_bolts') {
     // Preserve original detailed wheel/rotor while adding subtle machined Torx hub bolts for crisp rotation cue
     const boltRing = R * 0.34;
@@ -1100,15 +1409,15 @@ function stripStudioWhite(
   const maxCh = Math.max(sr, sg, sb);
   const minCh = Math.min(sr, sg, sb);
   const sat = maxCh - minCh;
-  if (dist > R * 0.74 && minCh > 135 && sat < 34) {
+  if (dist > R * 0.72 && minCh > 136 && sat < 32) {
     return 0;
   }
   if (spec.cleanInnerR) {
     // Everything outside cleanInnerR is rim/tire: strip bright studio fringe cleanly
-    if (minCh > 165 && sat < 24 && dist < R * (spec.cleanInnerR + 0.06)) {
+    if (minCh > 168 && sat < 26 && dist < R * (spec.cleanInnerR + 0.08)) {
       return 0;
     }
-    if (sa < 220 && minCh > 180 && sat < 20) {
+    if (sa < 225 && minCh > 175 && sat < 22) {
       return 0;
     }
     return sa;
@@ -1144,8 +1453,8 @@ function buildUntouchedWheelCanvas(
   const canvasRadius = R * (isKnobby ? 1.04 : 1.02);
   const size = Math.max(16, Math.ceil(canvasRadius * 2) + 2);
   const half = size * 0.5;
-  // Exact padScale so drawImage(-rDraw, -rDraw, rDraw*2, rDraw*2) matches body pixel scale 1:1
-  const padScale = half / R;
+  // Exact padScale so drawImage(-rDraw, -rDraw, rDraw*2, rDraw*2) matches body pixel scale 1:1 (scaled by drawScale if set)
+  const padScale = (half / R) * (spec.drawScale ?? 1);
 
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1542,18 +1851,137 @@ function paintWithTone(
   specularBoost = 0.28
 ): [number, number, number] {
   const tLum = (0.299 * targetRgb[0] + 0.587 * targetRgb[1] + 0.114 * targetRgb[2]) / 255;
-  // Adaptive shadow floor so bright paints (white, yellow, cyan, red) stay crisp & bright on dark anodized frames,
-  // while dark paints (black, graphite) keep deep satin shadows
-  const shadowFloor = 0.24 + 0.52 * Math.min(1, tLum * 1.15);
+  // Adaptive shadow floor so bright paints stay crisp & bright while dark paints (black/graphite) stay satin dark
+  const shadowFloor = 0.22 + 0.52 * Math.min(1, tLum * 1.15);
   const highlightSpan = 1.06 - shadowFloor;
   const clampedNorm = Math.max(0, Math.min(1.25, norm));
-  const shade = shadowFloor + highlightSpan * Math.pow(Math.min(1, clampedNorm), 0.72) + Math.max(0, clampedNorm - 1) * 0.18;
-  // Crisp white specular edge sheen on metallic bevels
-  const spec = lum > 135 ? Math.min(0.42, ((lum - 135) / 120) * specularBoost) : 0;
+  const shade =
+    shadowFloor +
+    highlightSpan * Math.pow(Math.min(1, clampedNorm), 0.72) +
+    Math.max(0, clampedNorm - 1) * 0.18;
+  // Scale specular highlight by target luminance so dark satin paints don't look washed-out on bright silver parts
+  const specScale = 0.42 + 0.58 * Math.min(1, tLum * 1.4);
+  const spec =
+    lum > 135 ? Math.min(0.42, ((lum - 135) / 120) * specularBoost * specScale) : 0;
   const tr = Math.min(255, targetRgb[0] * shade + (255 - targetRgb[0] * shade) * spec);
   const tg = Math.min(255, targetRgb[1] * shade + (255 - targetRgb[1] * shade) * spec);
   const tb = Math.min(255, targetRgb[2] * shade + (255 - targetRgb[2] * shade) * spec);
   return mixRgb(r, g, b, tr, tg, tb, blendWeight);
+}
+
+type StructuralPaintZone = 'bars' | 'stem' | 'swingarm' | 'deck';
+
+function distPointToSeg2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
+function getArmCalOcclusion(
+  dx: number,
+  dy: number,
+  mask: PrecomputedMask,
+  padPx = 1.5,
+  startProjFrac = 0.22
+): number {
+  let occ = 0;
+  const feather = 4.0;
+  const startProj = mask.R * startProjFrac;
+  for (const arm of mask.arms) {
+    const dArm = distToRaySegment(dx, dy, arm.dirX, arm.dirY, startProj, arm.len);
+    const lim = arm.halfW + padPx;
+    if (dArm <= lim) return 1;
+    if (dArm < lim + feather) {
+      occ = Math.max(occ, 1 - (dArm - lim) / feather);
+    }
+  }
+  if (mask.cal) {
+    const dCal = Math.hypot(dx - mask.cal.x, dy - mask.cal.y);
+    const lim = mask.cal.rad + padPx;
+    if (dCal <= lim) return 1;
+    if (dCal < lim + feather) {
+      occ = Math.max(occ, 1 - (dCal - lim) / feather);
+    }
+  }
+  return occ;
+}
+
+function classifyScooterPaintZone(
+  nx: number,
+  ny: number,
+  spec: ScooterSpec,
+  inWheelArm: boolean
+): StructuralPaintZone {
+  if (inWheelArm) return 'swingarm';
+
+  // 1. Handlebars & grips ('bars')
+  const barsBottomY = spec.gripY + (spec.seated ? 0.135 : 0.145);
+  if (ny <= barsBottomY && Math.abs(nx - spec.gripX) <= 0.24) {
+    return 'bars';
+  }
+
+  if (spec.seated) {
+    // Pitbikes / e-motos (Wish 01, Wish 02 Pro, Sur-Ron, Stark VARG)
+    // Rear swingarm + linkage, front fork lowers
+    if (
+      (nx <= spec.rearX + 0.22 && ny >= spec.rearY - 0.16) ||
+      (nx >= spec.frontX - 0.14 && ny >= spec.frontY - 0.21)
+    ) {
+      return 'swingarm';
+    }
+    // Front fork uppers / triple clamp / headtube / front mask
+    const forkBottomY = spec.frontY - 0.17;
+    if (ny > barsBottomY && ny <= forkBottomY) {
+      const forkDist = distPointToSeg2D(
+        nx,
+        ny,
+        spec.gripX,
+        spec.gripY + 0.04,
+        spec.frontX - 0.06,
+        forkBottomY
+      );
+      if (forkDist <= 0.095 || nx >= spec.frontX - 0.14) {
+        return 'stem';
+      }
+    }
+    return 'deck';
+  }
+
+  // Kick scooters
+  // 2. Rear & front swingarms / suspension forks / rear bugel
+  const rearSwingEnd = Math.min(spec.rearX + 0.165, 0.285);
+  const frontSwingStart = spec.frontX - 0.165;
+  const frontSwingTopY = Math.min(spec.deckY + 0.015, spec.frontY - 0.135);
+
+  if (
+    (nx <= rearSwingEnd && ny >= spec.deckY - 0.13) ||
+    (spec.scrapeKind === 'bugel' && nx <= spec.rearX + 0.09 && ny >= 0.48) ||
+    (nx >= frontSwingStart && ny >= frontSwingTopY)
+  ) {
+    return 'swingarm';
+  }
+
+  // 3. Steering stem, neck gusset & headtube
+  const stemBottomY = spec.deckY + 0.025;
+  if (ny > barsBottomY && ny <= stemBottomY) {
+    // Upper column above deck or front neck joint
+    if (ny < spec.deckY - 0.08 || nx >= spec.frontX - 0.215) {
+      return 'stem';
+    }
+  }
+
+  // 4. Main deck / battery chassis / kickstand
+  return 'deck';
 }
 
 export function applyScooterPaintToPixels(
@@ -1567,11 +1995,20 @@ export function applyScooterPaintToPixels(
   const spec = getScooter(id);
   const singleMode = spec.paintMode === 'single';
   const pRgb = parseHexRgb(paint?.primary);
-  const sRgb = singleMode ? null : parseHexRgb(paint?.secondary);
+  const sRgb = parseHexRgb(paint?.secondary);
+  const zoneRgbs: Record<StructuralPaintZone, [number, number, number] | null> = {
+    swingarm: parseHexRgb(paint?.swingarm),
+    deck: parseHexRgb(paint?.deck),
+    stem: parseHexRgb(paint?.stem),
+    bars: parseHexRgb(paint?.bars),
+  };
+  const hasAnyZoneRgb = Boolean(
+    zoneRgbs.swingarm || zoneRgbs.deck || zoneRgbs.stem || zoneRgbs.bars
+  );
   const hasLedOverride = Boolean(spec.skipCyanLed && underglowHex !== undefined);
   const ledRgb =
     hasLedOverride && underglowHex ? parseHexRgb(underglowHex) : null;
-  if (!pRgb && !sRgb && !hasLedOverride) return;
+  if (!pRgb && !sRgb && !hasAnyZoneRgb && !hasLedOverride) return;
 
   const cfg = SCOOTER_WHEEL_CONFIGS[id];
   const rCx = cfg ? cfg.rear.cx * w : -9999;
@@ -1580,8 +2017,11 @@ export function applyScooterPaintToPixels(
   const fCx = cfg ? cfg.front.cx * w : -9999;
   const fCy = cfg ? cfg.front.cy * h : -9999;
   const fRad = cfg ? cfg.front.rH * h * 1.04 : 0;
+  const rearMask = cfg ? buildMask(cfg.rear, cfg.rear.rH * h) : null;
+  const frontMask = cfg ? buildMask(cfg.front, cfg.front.rH * h) : null;
 
   for (let y = 0; y < h; y++) {
+    const ny = (y + 0.5) / h;
     for (let x = 0; x < w; x++) {
       const idx = (y * w + x) * 4;
       const a = data[idx + 3];
@@ -1602,18 +2042,6 @@ export function applyScooterPaintToPixels(
       const chromaValW = Math.max(0, Math.min(1, (mx - 24) / 26));
       const chromaStrength = chromaDiffW * chromaSatW * chromaValW;
       const isChromatic = chromaStrength > 0.18;
-
-      if (singleMode) {
-        // Kugoo G2 Pro: 1 custom frame/bugel color (chromatic purple areas)
-        if (pRgb && isChromatic) {
-          const val = Math.max(0, Math.min(1.15, (mx - 24) / 210));
-          const [nr, ng, nb] = paintWithTone(r, g, b, pRgb, lum, val, chromaStrength, 0.34);
-          data[idx] = nr;
-          data[idx + 1] = ng;
-          data[idx + 2] = nb;
-        }
-        continue;
-      }
 
       // F3 glowing under-deck LED strip: keep cyan by default, or tint to custom underglow (blue/red/etc.) or dim if off
       if (spec.skipCyanLed && chromaStrength > 0.12 && g > r + 35 && b > r + 40 && b > 110) {
@@ -1638,25 +2066,69 @@ export function applyScooterPaintToPixels(
         continue;
       }
 
-      // Secondary accent color (chromatic parts everywhere including rim stripes)
-      if (sRgb && isChromatic) {
-        const val = Math.max(0, Math.min(1.15, (mx - 24) / 210));
-        const [nr, ng, nb] = paintWithTone(r, g, b, sRgb, lum, val, chromaStrength, 0.34);
-        data[idx] = nr;
-        data[idx + 1] = ng;
-        data[idx + 2] = nb;
+      // Check wheel containment — never paint rubber tires, EXCEPT actual swingarm/fork/caliper bars overlapping the wheel
+      let inWheel = false;
+      let inWheelArm = false;
+      if (cfg) {
+        const rDx = x + 0.5 - rCx;
+        const rDy = y + 0.5 - rCy;
+        const rDist = Math.hypot(rDx, rDy);
+        if (rDist <= rRad) {
+          inWheel = true;
+          if (rearMask && getArmCalOcclusion(rDx, rDy, rearMask, 1.5, 0.22) > 0.35) {
+            inWheelArm = true;
+          }
+        }
+        if (!inWheel) {
+          const fDx = x + 0.5 - fCx;
+          const fDy = y + 0.5 - fCy;
+          const fDist = Math.hypot(fDx, fDy);
+          if (fDist <= fRad) {
+            inWheel = true;
+            if (frontMask && getArmCalOcclusion(fDx, fDy, frontMask, 1.5, 0.22) > 0.35) {
+              inWheelArm = true;
+            }
+          }
+        }
+      }
+
+      const nx = (x + 0.5) / w;
+      const zone = hasAnyZoneRgb ? classifyScooterPaintZone(nx, ny, spec, inWheelArm) : null;
+      const explicitZoneRgb = zone ? zoneRgbs[zone] : null;
+
+      if (singleMode && !hasAnyZoneRgb && !sRgb) {
+        // Legacy Kugoo G2 Pro single-color save: primary paints chromatic purple frame/bugel
+        if (pRgb && isChromatic) {
+          const val = Math.max(0, Math.min(1.15, (mx - 24) / 210));
+          const [nr, ng, nb] = paintWithTone(r, g, b, pRgb, lum, val, chromaStrength, 0.34);
+          data[idx] = nr;
+          data[idx + 1] = ng;
+          data[idx + 2] = nb;
+        }
         continue;
       }
 
-      // Never recolor black rubber tires inside wheel circles with primary body paint
-      const inWheel =
-        (cfg &&
-          (Math.hypot(x - rCx, y - rCy) <= rRad || Math.hypot(x - fCx, y - fCy) <= fRad)) ||
-        false;
-      if (inWheel) continue;
+      // Chromatic details (anodized shocks, calipers, grips, colored decals)
+      if (isChromatic) {
+        const accentRgb = sRgb ?? explicitZoneRgb ?? (singleMode ? pRgb : null);
+        if (accentRgb) {
+          const val = Math.max(0, Math.min(1.15, (mx - 24) / 210));
+          const [nr, ng, nb] = paintWithTone(r, g, b, accentRgb, lum, val, chromaStrength, 0.34);
+          data[idx] = nr;
+          data[idx + 1] = ng;
+          data[idx + 2] = nb;
+        }
+        continue;
+      }
 
-      if (spec.twoToneMono) {
-        // Two-tone monochrome sprites (C3, Sur-Ron, Stark VARG):
+      // Skip rubber tires & rotors inside wheel circles unless on an overlapping swingarm/fork bar
+      if (inWheel && !inWheelArm) continue;
+      if (inWheelArm && !explicitZoneRgb && !pRgb) continue;
+
+      const bodyTargetRgb = explicitZoneRgb ?? (singleMode ? null : pRgb);
+
+      if (spec.twoToneMono && !explicitZoneRgb) {
+        // Two-tone monochrome sprites (C3, Sur-Ron, Stark VARG) without per-zone override:
         // lum 18..118 = primary body/frame; lum 110..248 = secondary fairing/silver/fork
         if (pRgb && chromaStrength < 0.35 && lum >= 16 && lum < 120) {
           const norm = Math.max(0, Math.min(1.2, (lum - 14) / 86));
@@ -1695,17 +2167,17 @@ export function applyScooterPaintToPixels(
         continue;
       }
 
-      // Standard dual-color scooter/pitbike: primary paints neutral frame/body/stem/fenders (lum 17..235)
-      if (pRgb && chromaStrength < 0.45 && lum >= 17 && lum <= 238) {
-        const norm = Math.max(0, Math.min(1.22, (lum - 16) / 96));
-        const edgeLow = Math.min(1, (lum - 17) / 12);
-        const edgeHigh = lum > 214 ? Math.max(0, (238 - lum) / 24) : 1;
+      // Neutral frame / swingarms / deck / stem / bars (including bright silver aluminum up to lum 252)
+      if (bodyTargetRgb && chromaStrength < 0.45 && lum >= 15 && lum <= 252) {
+        const norm = Math.max(0, Math.min(1.22, (lum - 15) / 102));
+        const edgeLow = Math.min(1, (lum - 15) / 11);
+        const edgeHigh = lum > 240 ? Math.max(0.22, (254 - lum) / 14) : 1;
         const neutralMask = 1 - chromaStrength * 0.7;
         const [nr, ng, nb] = paintWithTone(
           r,
           g,
           b,
-          pRgb,
+          bodyTargetRgb,
           lum,
           norm,
           edgeLow * edgeHigh * neutralMask,
@@ -1738,7 +2210,7 @@ export function renderPaintedScooterCanvas(
   ctx.drawImage(img, 0, 0, w, h);
   const spec = getScooter(id);
   const needLed = Boolean(spec.skipCyanLed && underglowHex !== undefined);
-  if ((paint && (paint.primary || paint.secondary)) || needLed) {
+  if (hasScooterPaint(paint) || needLed) {
     const imgData = ctx.getImageData(0, 0, w, h);
     applyScooterPaintToPixels(imgData.data, w, h, id, paint, underglowHex);
     ctx.putImageData(imgData, 0, 0);
@@ -1769,7 +2241,7 @@ export function prepareScooterWheelRig(
     const srcImg = bCtx.getImageData(0, 0, w, h);
     const spec = getScooter(id);
     const needLed = Boolean(spec.skipCyanLed && underglowHex !== undefined);
-    if ((paint && (paint.primary || paint.secondary)) || needLed) {
+    if (hasScooterPaint(paint) || needLed) {
       applyScooterPaintToPixels(srcImg.data, w, h, id, paint, underglowHex);
     }
     const cleanSrc = new Uint8ClampedArray(srcImg.data);
@@ -1804,12 +2276,14 @@ export function prepareScooterWheelRig(
         cy: rearSpec.cy,
         rH: rearSpec.rH,
         padScale: rearBuilt.padScale,
+        drawScale: rearSpec.drawScale,
       },
       front: {
         cx: frontSpec.cx,
         cy: frontSpec.cy,
         rH: frontSpec.rH,
         padScale: frontBuilt.padScale,
+        drawScale: frontSpec.drawScale,
       },
     };
   } catch {

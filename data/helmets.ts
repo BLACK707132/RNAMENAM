@@ -1,5 +1,6 @@
 export type HelmetId =
   | 'mx_start'
+  | 'mx_street_white'
   | 'mx_red'
   | 'mx_lime'
   | 'mx_urban'
@@ -9,16 +10,25 @@ export type HelmetId =
   | 'mx_cyber'
   | 'mx_track_gp'
   | 'mx_gold'
-  | 'mx_devil';
+  | 'mx_devil'
+  | 'mx_nike'
+  | 'mx_nike_volt'
+  | 'mx_fox'
+  | 'mx_redbull'
+  | 'mx_monster'
+  | 'mx_alpinestars';
 
 export type HelmetRarity = 'starter' | 'common' | 'rare' | 'epic' | 'legendary';
 
 export type HelmetStyle = 'mx_peak' | 'street_full' | 'aero_track' | 'open_ski' | 'horned_mx';
 
+export type HelmetBrandDecal = 'redbull' | 'nike' | 'fox' | 'monster' | 'alpinestars';
+
 export interface MotocrossHelmet {
   id: HelmetId;
   name: string;
   style: HelmetStyle;
+  brandDecal?: HelmetBrandDecal;
   rarity: HelmetRarity;
   rarityLabel: string;
   rarityColor: string;
@@ -40,7 +50,7 @@ export const HELMETS: MotocrossHelmet[] = [
     name: 'MX База',
     style: 'mx_peak',
     rarity: 'starter',
-    rarityLabel: 'Начальный',
+    rarityLabel: 'Бесплатный',
     rarityColor: '#94a3b8',
     weight: 0,
     shell: '#252b34',
@@ -49,6 +59,21 @@ export const HELMETS: MotocrossHelmet[] = [
     stripe: '#e2e8f0',
     goggles: '#38bdf8',
     strap: '#11151c',
+  },
+  {
+    id: 'mx_street_white',
+    name: 'Стрит Белый',
+    style: 'street_full',
+    rarity: 'starter',
+    rarityLabel: 'Бесплатный',
+    rarityColor: '#cbd5e1',
+    weight: 0,
+    shell: '#e2e8f0',
+    visor: '#0f172a',
+    chin: '#cbd5e1',
+    stripe: '#ff6a1a',
+    goggles: '#38bdf8',
+    strap: '#1e293b',
   },
   {
     id: 'mx_red',
@@ -200,8 +225,105 @@ export const HELMETS: MotocrossHelmet[] = [
     goggles: '#fda4af',
     strap: '#09070c',
   },
+  {
+    id: 'mx_nike',
+    name: 'Nike Swoosh',
+    style: 'street_full',
+    brandDecal: 'nike',
+    rarity: 'rare',
+    rarityLabel: 'Редкий',
+    rarityColor: '#38bdf8',
+    weight: 10,
+    shell: '#141820',
+    visor: '#ff6a1a',
+    chin: '#0c0f15',
+    stripe: '#ffffff',
+    goggles: '#38bdf8',
+    strap: '#090c10',
+  },
+  {
+    id: 'mx_nike_volt',
+    name: 'Nike Volt TN',
+    style: 'open_ski',
+    brandDecal: 'nike',
+    rarity: 'rare',
+    rarityLabel: 'Редкий',
+    rarityColor: '#38bdf8',
+    weight: 9,
+    shell: '#1b212c',
+    visor: '#11151d',
+    chin: '#0f131a',
+    stripe: '#bef264',
+    goggles: '#bef264',
+    strap: '#141820',
+  },
+  {
+    id: 'mx_redbull',
+    name: 'Red Bull Pro',
+    style: 'aero_track',
+    brandDecal: 'redbull',
+    rarity: 'epic',
+    rarityLabel: 'Эпический',
+    rarityColor: '#c084fc',
+    weight: 5,
+    shell: '#0c1e4a',
+    visor: '#dc2626',
+    chin: '#091638',
+    stripe: '#facc15',
+    goggles: '#f59e0b',
+    strap: '#091638',
+  },
+  {
+    id: 'mx_fox',
+    name: 'Fox V3 Pro',
+    style: 'mx_peak',
+    brandDecal: 'fox',
+    rarity: 'epic',
+    rarityLabel: 'Эпический',
+    rarityColor: '#c084fc',
+    weight: 5,
+    shell: '#f1f5f9',
+    visor: '#14181f',
+    chin: '#14181f',
+    stripe: '#ff5a1f',
+    goggles: '#fb923c',
+    strap: '#14181f',
+  },
+  {
+    id: 'mx_monster',
+    name: 'Monster Energy',
+    style: 'mx_peak',
+    brandDecal: 'monster',
+    rarity: 'epic',
+    rarityLabel: 'Эпический',
+    rarityColor: '#c084fc',
+    weight: 4,
+    shell: '#111317',
+    visor: '#16a34a',
+    chin: '#090b0e',
+    stripe: '#84cc16',
+    goggles: '#a3e635',
+    strap: '#090b0e',
+  },
+  {
+    id: 'mx_alpinestars',
+    name: 'Alpinestars GP',
+    style: 'aero_track',
+    brandDecal: 'alpinestars',
+    rarity: 'legendary',
+    rarityLabel: 'Легендарный',
+    rarityColor: '#fbbf24',
+    weight: 2,
+    shell: '#11151d',
+    visor: '#e11d48',
+    chin: '#0b0e14',
+    stripe: '#f8fafc',
+    goggles: '#fb7185',
+    strap: '#090c10',
+  },
 ];
 
+export const FREE_HELMET_IDS: HelmetId[] = HELMETS.filter((h) => h.weight === 0).map((h) => h.id);
 export const ROULETTE_HELMETS = HELMETS.filter((h) => h.weight > 0);
 
 export function getHelmet(id: HelmetId): MotocrossHelmet {
@@ -238,6 +360,168 @@ function drawRRect(
   ctx.lineTo(x, y + r0);
   ctx.quadraticCurveTo(x, y, x + r0, y);
   ctx.closePath();
+}
+
+function drawHelmetBrandDecal(
+  ctx: CanvasRenderingContext2D,
+  h: MotocrossHelmet,
+  style: HelmetStyle
+) {
+  const brand = h.brandDecal;
+  if (!brand) return;
+  const dy = style === 'open_ski' ? -2.2 : style === 'mx_peak' ? -1.4 : 0;
+
+  ctx.save();
+  ctx.translate(0, dy);
+
+  if (brand === 'redbull') {
+    // Signature Red Bull silver rear split + yellow sun + red charging bull
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(-14.5, 4.2);
+    ctx.bezierCurveTo(-16.2, -5.5, -10.5, -12.5, -2, -14);
+    ctx.lineTo(-6.5, 10.5);
+    ctx.lineTo(-10.5, 10.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(-6.2, -4.6, 4.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.moveTo(-10.4, -4.5);
+    ctx.quadraticCurveTo(-8.4, -6.8, -5.4, -6.1);
+    ctx.lineTo(-3.1, -7.1);
+    ctx.quadraticCurveTo(-4.3, -5.6, -3.8, -4.5);
+    ctx.lineTo(-2.3, -3.7);
+    ctx.quadraticCurveTo(-4.2, -3.1, -5.8, -3.6);
+    ctx.lineTo(-8.8, -2.9);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 1.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-3.5, -6.9);
+    ctx.quadraticCurveTo(-2.0, -8.2, -1.2, -7.4);
+    ctx.stroke();
+  } else if (brand === 'nike') {
+    // Crisp iconic Nike Swoosh
+    ctx.fillStyle = h.stripe;
+    ctx.beginPath();
+    ctx.moveTo(-12.2, -4.2);
+    ctx.quadraticCurveTo(-5.8, -1.4, 0.8, -8.2);
+    ctx.quadraticCurveTo(-4.6, -4.8, -9.2, -5.4);
+    ctx.quadraticCurveTo(-11.4, -5.7, -12.2, -4.2);
+    ctx.closePath();
+    ctx.fill();
+  } else if (brand === 'fox') {
+    // Angular Fox Racing head silhouette
+    ctx.save();
+    ctx.translate(-6.8, -5.8);
+    ctx.fillStyle = h.stripe;
+    ctx.strokeStyle = '#0f131a';
+    ctx.lineWidth = 0.7;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4.2, -3.2);
+    ctx.lineTo(-2.2, -0.6);
+    ctx.lineTo(0, -1.5);
+    ctx.lineTo(2.2, -0.6);
+    ctx.lineTo(4.2, -3.2);
+    ctx.lineTo(3.4, 1.6);
+    ctx.lineTo(0, 4.2);
+    ctx.lineTo(-3.4, 1.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f131a';
+    ctx.beginPath();
+    ctx.moveTo(-2.2, 0.3);
+    ctx.lineTo(-0.7, 1.1);
+    ctx.lineTo(-1.8, 1.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(2.2, 0.3);
+    ctx.lineTo(0.7, 1.1);
+    ctx.lineTo(1.8, 1.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (brand === 'monster') {
+    // Three neon-green Monster claw slashes
+    ctx.save();
+    ctx.translate(-7.0, -6.5);
+    ctx.fillStyle = '#84cc16';
+    ctx.beginPath();
+    ctx.moveTo(-3.8, -4.5);
+    ctx.lineTo(-2.1, -4.8);
+    ctx.lineTo(-3.0, 3.6);
+    ctx.lineTo(-4.2, 2.9);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(-0.8, -5.4);
+    ctx.lineTo(1.1, -5.2);
+    ctx.lineTo(0.1, 4.4);
+    ctx.lineTo(-1.2, 3.8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(2.4, -4.6);
+    ctx.lineTo(4.1, -4.1);
+    ctx.lineTo(3.0, 3.5);
+    ctx.lineTo(1.8, 2.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (brand === 'alpinestars') {
+    // Alpinestars A + crimson racing star
+    ctx.save();
+    ctx.translate(-6.6, -5.5);
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(-3.4, 3.4);
+    ctx.lineTo(0.4, -4.0);
+    ctx.lineTo(3.6, 3.4);
+    ctx.lineTo(1.6, 3.4);
+    ctx.lineTo(0.8, 1.4);
+    ctx.lineTo(-1.2, 1.4);
+    ctx.lineTo(-1.9, 3.4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#e11d48';
+    ctx.beginPath();
+    const pts = [
+      [0, -0.8],
+      [0.45, 0.25],
+      [1.55, 0.35],
+      [0.7, 1.05],
+      [0.95, 2.1],
+      [0, 1.45],
+      [-0.95, 2.1],
+      [-0.7, 1.05],
+      [-1.55, 0.35],
+      [-0.45, 0.25],
+    ];
+    ctx.moveTo(pts[0][0] + 0.1, pts[0][1] - 0.5);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0] + 0.1, pts[i][1] - 0.5);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
 }
 
 /**
@@ -284,15 +568,19 @@ export function drawMotocrossHelmet(
     ctx.closePath();
     ctx.fill();
 
-    // Speed racing stripe along side
-    ctx.fillStyle = h.stripe;
-    ctx.beginPath();
-    ctx.moveTo(-14.5, -2.5);
-    ctx.quadraticCurveTo(-4, -10, 8, -11.5);
-    ctx.lineTo(6.5, -7.8);
-    ctx.quadraticCurveTo(-4, -6.2, -13.5, 1.5);
-    ctx.closePath();
-    ctx.fill();
+    // Speed racing stripe or brand decal along side
+    if (h.brandDecal) {
+      drawHelmetBrandDecal(ctx, h, style);
+    } else {
+      ctx.fillStyle = h.stripe;
+      ctx.beginPath();
+      ctx.moveTo(-14.5, -2.5);
+      ctx.quadraticCurveTo(-4, -10, 8, -11.5);
+      ctx.lineTo(6.5, -7.8);
+      ctx.quadraticCurveTo(-4, -6.2, -13.5, 1.5);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Tinted wide wraparound sport visor
     ctx.fillStyle = '#0b0e14';
@@ -367,15 +655,19 @@ export function drawMotocrossHelmet(
     ctx.closePath();
     ctx.fill();
 
-    // Dual racing stripe
-    ctx.fillStyle = h.stripe;
-    ctx.beginPath();
-    ctx.moveTo(-15, -1.5);
-    ctx.lineTo(5, -12.2);
-    ctx.lineTo(9, -11);
-    ctx.lineTo(-12, 2);
-    ctx.closePath();
-    ctx.fill();
+    // Dual racing stripe or brand decal
+    if (h.brandDecal) {
+      drawHelmetBrandDecal(ctx, h, style);
+    } else {
+      ctx.fillStyle = h.stripe;
+      ctx.beginPath();
+      ctx.moveTo(-15, -1.5);
+      ctx.lineTo(5, -12.2);
+      ctx.lineTo(9, -11);
+      ctx.lineTo(-12, 2);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Mirrored GP race visor
     ctx.fillStyle = '#090d14';
@@ -450,15 +742,19 @@ export function drawMotocrossHelmet(
     ctx.closePath();
     ctx.fill();
 
-    // Accent stripe on bowl
-    ctx.fillStyle = h.stripe;
-    ctx.beginPath();
-    ctx.moveTo(-14, -3);
-    ctx.lineTo(-1, -11.5);
-    ctx.lineTo(4, -11);
-    ctx.lineTo(-9, -1);
-    ctx.closePath();
-    ctx.fill();
+    // Accent stripe or brand decal on bowl
+    if (h.brandDecal) {
+      drawHelmetBrandDecal(ctx, h, style);
+    } else {
+      ctx.fillStyle = h.stripe;
+      ctx.beginPath();
+      ctx.moveTo(-14, -3);
+      ctx.lineTo(-1, -11.5);
+      ctx.lineTo(4, -11);
+      ctx.lineTo(-9, -1);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Goggle strap + large ski goggles
     ctx.fillStyle = h.strap;
@@ -537,15 +833,19 @@ export function drawMotocrossHelmet(
   ctx.closePath();
   ctx.fill();
 
-  // Racing side graphic stripe
-  ctx.fillStyle = h.stripe;
-  ctx.beginPath();
-  ctx.moveTo(-13.5, -2);
-  ctx.lineTo(-2, -10.5);
-  ctx.lineTo(6, -10);
-  ctx.lineTo(-4.5, -1);
-  ctx.closePath();
-  ctx.fill();
+  // Racing side graphic stripe or brand decal
+  if (h.brandDecal) {
+    drawHelmetBrandDecal(ctx, h, style);
+  } else {
+    ctx.fillStyle = h.stripe;
+    ctx.beginPath();
+    ctx.moveTo(-13.5, -2);
+    ctx.lineTo(-2, -10.5);
+    ctx.lineTo(6, -10);
+    ctx.lineTo(-4.5, -1);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   // Aggressive extended MX peak / visor (козырёк)
   ctx.fillStyle = h.visor;

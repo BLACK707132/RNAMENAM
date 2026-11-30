@@ -44,7 +44,7 @@ export const SCOOTER_CASE_DROPS: ScooterCaseDrop[] = [
     legendary: true,
   },
   {
-    scooterId: 'g4max',
+    scooterId: 'g4custom',
     chance: 15,
     rarityLabel: 'ЭПИЧЕСКИЙ',
     rarityColor: '#c084fc',
@@ -53,15 +53,23 @@ export const SCOOTER_CASE_DROPS: ScooterCaseDrop[] = [
   },
   {
     scooterId: 'wish02pro',
-    chance: 20,
+    chance: 18,
     rarityLabel: 'РЕДКИЙ',
     rarityColor: '#fb923c',
     borderColor: 'rgba(251, 146, 60, 0.52)',
     bgTint: 'rgba(249, 115, 22, 0.12)',
   },
   {
+    scooterId: 'nerpa',
+    chance: 12,
+    rarityLabel: 'НОВИНКА · СИБИРЬ',
+    rarityColor: '#e2e8f0',
+    borderColor: 'rgba(226, 232, 240, 0.58)',
+    bgTint: 'rgba(56, 189, 248, 0.12)',
+  },
+  {
     scooterId: 'g2ultra',
-    chance: 20,
+    chance: 14,
     rarityLabel: 'НЕОБЫЧНЫЙ',
     rarityColor: '#38bdf8',
     borderColor: 'rgba(56, 189, 248, 0.45)',
@@ -69,7 +77,7 @@ export const SCOOTER_CASE_DROPS: ScooterCaseDrop[] = [
   },
   {
     scooterId: 'c3',
-    chance: 22,
+    chance: 18,
     rarityLabel: 'ОБЫЧНЫЙ',
     rarityColor: '#94a3b8',
     borderColor: 'rgba(148, 163, 184, 0.35)',

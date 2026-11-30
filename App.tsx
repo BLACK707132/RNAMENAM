@@ -10,17 +10,15 @@ import {
   Settings,
   Settings2,
   Shirt,
-  Trophy,
-  Crown,
-  User,
-  UserPlus,
   Package,
-  Send,
   Coins,
   ArrowLeftRight,
   Sun,
   Moon,
   UserX,
+  Volume2,
+  VolumeX,
+  User,
 } from 'lucide-react';
 import { GameCanvas, type GameMode } from './components/GameCanvas';
 import { HelmetIcon } from './components/HelmetIcon';
@@ -35,39 +33,74 @@ import { LeaderboardModal } from './components/LeaderboardModal';
 import { CaseModal, SCOOTER_CASE_PRICE } from './components/CaseModal';
 import { DonateModal } from './components/DonateModal';
 import { PaintModal, ScooterThumb } from './components/PaintModal';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { ControlTutorialOverlay } from './components/ControlTutorialOverlay';
+import { PhoneOverlay } from './components/PhoneOverlay';
+import { RiderAvatarStage } from './components/RiderAvatarStage';
 import {
+  getEmptyMissions,
+  loadMissionProgress,
+  loadPhoneSettings,
+  saveMissionProgress,
+  savePhoneSettings,
+  type MissionId,
+  type MissionProgressMap,
+  type PhoneSettings,
+} from './utils/phoneData';
+import {
+  acceptTradeOffer,
+  buyDonateScooterServer,
+  declineTradeOffer,
   fetchMe,
+  fetchServerLiveFeed,
+  fetchTrades,
+  getCachedLiveFeed,
+  getPersistentVisitorId,
+  getScooterDiscountInfo,
+  getStoredToken,
   getStoredUser,
+  hasDeviceRegistered,
   pingPresenceHeartbeat,
   runGlobalClientWipeOnce,
   syncProfile,
   type AuthUser,
   type KickNotice,
+  type P2PTradeOffer,
+  type ServerDiscountItem,
+  type ServerEventItem,
   type SyncSavePayload,
+  type TradePlayerSummary,
 } from './utils/accountApi';
-import { consumeIncomingUrlAction, loadWalletProfile } from './utils/transfers';
+import { consumeIncomingUrlAction } from './utils/transfers';
 import {
   getEffectiveScooterStats,
   getScooter,
   getScooterAkb,
+  getScooterBlackoffPrice,
+  getScooterEquippedAkb,
+  getScooterEquippedVesc,
   getScooterLight,
+  getScooterOwnedAkbs,
+  getScooterOwnedVescs,
   getScooterUnderglow,
+  getScooterVesc,
   getSecondMotorPrice,
-  getVescPrice,
   SCOOTERS,
   VALID_AKB_IDS,
   VALID_LIGHT_IDS,
   VALID_UNDERGLOW_IDS,
+  VALID_VESC_IDS,
   type AkbId,
   type LightId,
+  type ScooterAkbMap,
   type ScooterId,
   type ScooterPaint,
   type ScooterPaintMap,
+  type ScooterVescMap,
   type UnderglowId,
+  type VescId,
 } from './data/scooters';
 import {
+  FREE_HELMET_IDS,
   getHelmet,
   HELMETS,
   HELMET_DUPLICATE_REFUND,
@@ -77,6 +110,8 @@ import {
 } from './data/helmets';
 import { getOutfit, OUTFITS, type OutfitId, type RiderGearSet } from './data/outfits';
 import {
+  MAPS,
+  WEATHERS,
   loadMapId,
   loadTimeOfDay,
   loadWeatherId,
@@ -91,6 +126,7 @@ import { sound } from './utils/sound';
 
 interface SaveState {
   coins: number;
+  blackoff: number;
   bestRun: number;
   own: ScooterId[];
   cur: ScooterId;
@@ -104,8 +140,8 @@ interface SaveState {
   curLight: LightId;
   underglows: UnderglowId[];
   curUnderglow: UnderglowId;
-  akbs: AkbId[];
-  curAkb: AkbId;
+  scooterAkbs: ScooterAkbMap;
+  scooterVescs: ScooterVescMap;
   vesc: ScooterId[];
   motors: ScooterId[];
 }
@@ -117,18 +153,112 @@ const VALID_OUTFITS: OutfitId[] = OUTFITS.map((o) => o.id);
 const FREE_OUTFITS: OutfitId[] = OUTFITS.filter((o) => o.price === 0).map((o) => o.id);
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const PAINT_ZONE_KEYS: (keyof ScooterPaint)[] = [
+  'primary',
+  'secondary',
+  'swingarm',
+  'deck',
+  'stem',
+  'bars',
+];
 function sanitizePaintMap(raw: unknown): ScooterPaintMap {
   if (!raw || typeof raw !== 'object') return {};
   const out: ScooterPaintMap = {};
   for (const id of VALID_SCOOTERS) {
     const entry = (raw as Record<string, unknown>)[id];
     if (!entry || typeof entry !== 'object') continue;
-    const p = (entry as Record<string, unknown>).primary;
-    const s = (entry as Record<string, unknown>).secondary;
-    const cleanP = typeof p === 'string' && HEX_COLOR_RE.test(p) ? p : undefined;
-    const cleanS = typeof s === 'string' && HEX_COLOR_RE.test(s) ? s : undefined;
-    if (cleanP || cleanS) {
-      out[id] = { ...(cleanP ? { primary: cleanP } : {}), ...(cleanS ? { secondary: cleanS } : {}) };
+    const clean: ScooterPaint = {};
+    let hasAny = false;
+    for (const key of PAINT_ZONE_KEYS) {
+      const val = (entry as Record<string, unknown>)[key];
+      if (typeof val === 'string' && HEX_COLOR_RE.test(val)) {
+        clean[key] = val;
+        hasAny = true;
+      }
+    }
+    if (hasAny) {
+      out[id] = clean;
+    }
+  }
+  return out;
+}
+
+function sanitizeScooterAkbs(
+  rawMap: unknown,
+  legacyAkbs: unknown,
+  legacyCurAkb: unknown,
+  curScooter: ScooterId
+): ScooterAkbMap {
+  const out: ScooterAkbMap = {};
+  if (rawMap && typeof rawMap === 'object') {
+    for (const id of VALID_SCOOTERS) {
+      const entry = (rawMap as Record<string, unknown>)[id];
+      if (!entry || typeof entry !== 'object') continue;
+      const rawOwned = (entry as Record<string, unknown>).owned;
+      const owned = Array.isArray(rawOwned)
+        ? rawOwned.filter((a): a is AkbId => VALID_AKB_IDS.includes(a as AkbId))
+        : (['stock'] as AkbId[]);
+      if (!owned.includes('stock')) owned.unshift('stock');
+      const rawCur = (entry as Record<string, unknown>).cur;
+      const cur =
+        typeof rawCur === 'string' &&
+        VALID_AKB_IDS.includes(rawCur as AkbId) &&
+        owned.includes(rawCur as AkbId)
+          ? (rawCur as AkbId)
+          : 'stock';
+      if (owned.length > 1 || cur !== 'stock') {
+        out[id] = { owned, cur };
+      }
+    }
+    return out;
+  }
+
+  // Migrate legacy global AKB onto current scooter only so other scooters can buy AKB individually
+  const legOwned = Array.isArray(legacyAkbs)
+    ? legacyAkbs.filter((a): a is AkbId => VALID_AKB_IDS.includes(a as AkbId))
+    : (['stock'] as AkbId[]);
+  if (!legOwned.includes('stock')) legOwned.unshift('stock');
+  const legCur =
+    typeof legacyCurAkb === 'string' &&
+    VALID_AKB_IDS.includes(legacyCurAkb as AkbId) &&
+    legOwned.includes(legacyCurAkb as AkbId)
+      ? (legacyCurAkb as AkbId)
+      : 'stock';
+  if (legOwned.length > 1 || legCur !== 'stock') {
+    out[curScooter] = { owned: legOwned, cur: legCur };
+  }
+  return out;
+}
+
+function sanitizeScooterVescs(
+  rawMap: unknown,
+  legacyVescList: ScooterId[]
+): ScooterVescMap {
+  const out: ScooterVescMap = {};
+  if (rawMap && typeof rawMap === 'object') {
+    for (const id of VALID_SCOOTERS) {
+      const entry = (rawMap as Record<string, unknown>)[id];
+      if (!entry || typeof entry !== 'object') continue;
+      const rawOwned = (entry as Record<string, unknown>).owned;
+      const owned = Array.isArray(rawOwned)
+        ? rawOwned.filter((v): v is VescId => VALID_VESC_IDS.includes(v as VescId))
+        : (['stock'] as VescId[]);
+      if (!owned.includes('stock')) owned.unshift('stock');
+      const rawCur = (entry as Record<string, unknown>).cur;
+      const cur =
+        typeof rawCur === 'string' &&
+        VALID_VESC_IDS.includes(rawCur as VescId) &&
+        owned.includes(rawCur as VescId)
+          ? (rawCur as VescId)
+          : 'stock';
+      if (owned.length > 1 || cur !== 'stock') {
+        out[id] = { owned, cur };
+      }
+    }
+  }
+  for (const id of legacyVescList) {
+    if (!out[id]) {
+      out[id] = { owned: ['stock', 'vesc_pro'], cur: 'vesc_pro' };
     }
   }
   return out;
@@ -151,8 +281,10 @@ function loadState(): SaveState {
 
       const helmets = Array.isArray(parsed.helmets)
         ? parsed.helmets.filter((id): id is HelmetId => VALID_HELMETS.includes(id))
-        : (['mx_start'] as HelmetId[]);
-      if (!helmets.includes('mx_start')) helmets.unshift('mx_start');
+        : ([...FREE_HELMET_IDS] as HelmetId[]);
+      for (const freeH of FREE_HELMET_IDS) {
+        if (!helmets.includes(freeH)) helmets.unshift(freeH);
+      }
       const curH =
         parsed.curH && VALID_HELMETS.includes(parsed.curH) && helmets.includes(parsed.curH)
           ? parsed.curH
@@ -188,17 +320,20 @@ function loadState(): SaveState {
         underglows.includes(parsed.curUnderglow)
           ? parsed.curUnderglow
           : 'default';
-      const akbs = Array.isArray(parsed.akbs)
-        ? parsed.akbs.filter((id): id is AkbId => VALID_AKB_IDS.includes(id))
-        : (['stock'] as AkbId[]);
-      if (!akbs.includes('stock')) akbs.unshift('stock');
-      const curAkb =
-        parsed.curAkb && VALID_AKB_IDS.includes(parsed.curAkb) && akbs.includes(parsed.curAkb)
-          ? parsed.curAkb
-          : 'stock';
-      const vesc = Array.isArray(parsed.vesc)
+      const parsedAny = parsed as Record<string, unknown>;
+      const scooterAkbs = sanitizeScooterAkbs(
+        parsedAny.scooterAkbs,
+        parsedAny.akbs,
+        parsedAny.curAkb,
+        cur
+      );
+      const legacyVesc = Array.isArray(parsed.vesc)
         ? parsed.vesc.filter((id): id is ScooterId => VALID_SCOOTERS.includes(id))
         : [];
+      const scooterVescs = sanitizeScooterVescs(parsedAny.scooterVescs, legacyVesc);
+      const vesc = VALID_SCOOTERS.filter(
+        (id) => getScooterEquippedVesc(scooterVescs, id, legacyVesc.includes(id)) !== 'stock'
+      );
       const motors = Array.isArray(parsed.motors)
         ? parsed.motors.filter((id): id is ScooterId => VALID_SCOOTERS.includes(id))
         : [];
@@ -207,6 +342,10 @@ function loadState(): SaveState {
         coins:
           typeof parsed.coins === 'number' && Number.isFinite(parsed.coins)
             ? Math.max(0, Math.floor(parsed.coins))
+            : 0,
+        blackoff:
+          typeof parsed.blackoff === 'number' && Number.isFinite(parsed.blackoff)
+            ? Math.max(0, Math.floor(parsed.blackoff))
             : 0,
         bestRun:
           typeof parsed.bestRun === 'number' && Number.isFinite(parsed.bestRun)
@@ -224,8 +363,8 @@ function loadState(): SaveState {
         curLight,
         underglows,
         curUnderglow,
-        akbs,
-        curAkb,
+        scooterAkbs,
+        scooterVescs,
         vesc,
         motors,
       };
@@ -235,10 +374,11 @@ function loadState(): SaveState {
   }
   return {
     coins: 0,
+    blackoff: 0,
     bestRun: 0,
     own: ['c3'],
     cur: 'c3',
-    helmets: ['mx_start'],
+    helmets: [...FREE_HELMET_IDS],
     curH: 'mx_start',
     outfits: [...FREE_OUTFITS],
     curO: 'black_stant',
@@ -248,8 +388,8 @@ function loadState(): SaveState {
     curLight: 'stock',
     underglows: ['default', 'off'],
     curUnderglow: 'default',
-    akbs: ['stock'],
-    curAkb: 'stock',
+    scooterAkbs: {},
+    scooterVescs: {},
     vesc: [],
     motors: [],
   };
@@ -272,8 +412,10 @@ function normalizeServerSave(raw: SyncSavePayload): SaveState {
 
   const helmets = Array.isArray(raw.helmets)
     ? raw.helmets.filter((id): id is HelmetId => VALID_HELMETS.includes(id as HelmetId))
-    : (['mx_start'] as HelmetId[]);
-  if (!helmets.includes('mx_start')) helmets.unshift('mx_start');
+    : ([...FREE_HELMET_IDS] as HelmetId[]);
+  for (const freeH of FREE_HELMET_IDS) {
+    if (!helmets.includes(freeH)) helmets.unshift(freeH);
+  }
   const curH = VALID_HELMETS.includes(raw.curH as HelmetId)
     ? (raw.curH as HelmetId)
     : 'mx_start';
@@ -311,17 +453,14 @@ function normalizeServerSave(raw: SyncSavePayload): SaveState {
     underglows.includes(raw.curUnderglow as UnderglowId)
       ? (raw.curUnderglow as UnderglowId)
       : 'default';
-  const akbs = Array.isArray(raw.akbs)
-    ? raw.akbs.filter((id): id is AkbId => VALID_AKB_IDS.includes(id as AkbId))
-    : (['stock'] as AkbId[]);
-  if (!akbs.includes('stock')) akbs.unshift('stock');
-  const curAkb =
-    raw.curAkb && VALID_AKB_IDS.includes(raw.curAkb as AkbId) && akbs.includes(raw.curAkb as AkbId)
-      ? (raw.curAkb as AkbId)
-      : 'stock';
-  const vesc = Array.isArray(raw.vesc)
+  const scooterAkbs = sanitizeScooterAkbs(raw.scooterAkbs, raw.akbs, raw.curAkb, cur);
+  const legacyVesc = Array.isArray(raw.vesc)
     ? raw.vesc.filter((id): id is ScooterId => VALID_SCOOTERS.includes(id as ScooterId))
     : [];
+  const scooterVescs = sanitizeScooterVescs(raw.scooterVescs, legacyVesc);
+  const vesc = VALID_SCOOTERS.filter(
+    (id) => getScooterEquippedVesc(scooterVescs, id, legacyVesc.includes(id)) !== 'stock'
+  );
   const motors = Array.isArray(raw.motors)
     ? raw.motors.filter((id): id is ScooterId => VALID_SCOOTERS.includes(id as ScooterId))
     : [];
@@ -330,6 +469,10 @@ function normalizeServerSave(raw: SyncSavePayload): SaveState {
     coins:
       typeof raw.coins === 'number' && Number.isFinite(raw.coins)
         ? Math.max(0, Math.floor(raw.coins))
+        : 0,
+    blackoff:
+      typeof raw.blackoff === 'number' && Number.isFinite(raw.blackoff)
+        ? Math.max(0, Math.floor(raw.blackoff))
         : 0,
     bestRun:
       typeof raw.bestRun === 'number' && Number.isFinite(raw.bestRun)
@@ -347,27 +490,21 @@ function normalizeServerSave(raw: SyncSavePayload): SaveState {
     curLight,
     underglows,
     curUnderglow,
-    akbs,
-    curAkb,
+    scooterAkbs,
+    scooterVescs,
     vesc,
     motors,
   };
 }
 
 const VISITS_KEY = 'bs_total_players';
-const VISIT_SESSION_KEY = 'bs_visit_counted';
 
-function registerAndGetTotalPlayers(): number {
+function getCachedTotalPlayers(): number {
   try {
     const raw = localStorage.getItem(VISITS_KEY);
-    let count = raw ? parseInt(raw, 10) : 0;
-    if (!Number.isFinite(count) || count < 0) count = 0;
-    if (!sessionStorage.getItem(VISIT_SESSION_KEY)) {
-      count += 1;
-      localStorage.setItem(VISITS_KEY, String(count));
-      sessionStorage.setItem(VISIT_SESSION_KEY, '1');
-    }
-    return Math.max(1, count);
+    const count = raw ? parseInt(raw, 10) : 0;
+    if (!Number.isFinite(count) || count < 1) return 1;
+    return count;
   } catch {
     return 1;
   }
@@ -396,7 +533,8 @@ export default function App() {
   const [save, setSave] = useState<SaveState>(() => loadState());
   const saveRef = useRef<SaveState>(save);
   saveRef.current = save;
-  const [totalPlayers, setTotalPlayers] = useState<number>(() => registerAndGetTotalPlayers());
+  const [totalPlayers, setTotalPlayers] = useState<number>(() => getCachedTotalPlayers());
+  const [pauseAvatarEdit, setPauseAvatarEdit] = useState(false);
   const [mode, setMode] = useState<GameMode>('menu');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [promoOpen, setPromoOpen] = useState(false);
@@ -406,6 +544,22 @@ export default function App() {
   const [casesOpen, setCasesOpen] = useState(false);
   const [donateOpen, setDonateOpen] = useState(false);
   const [paintOpen, setPaintOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneSettings, setPhoneSettings] = useState<PhoneSettings>(() => loadPhoneSettings());
+  const [missions, setMissions] = useState<MissionProgressMap>(() => loadMissionProgress());
+  const [incomingTrades, setIncomingTrades] = useState<P2PTradeOffer[]>([]);
+  const [outgoingTrades, setOutgoingTrades] = useState<P2PTradeOffer[]>([]);
+  const [tradePlayers, setTradePlayers] = useState<TradePlayerSummary[]>([]);
+  const [activeIncomingTradeModal, setActiveIncomingTradeModal] = useState<P2PTradeOffer | null>(null);
+  const [dismissedTradeIds, setDismissedTradeIds] = useState<string[]>([]);
+  const [tradeActionBusy, setTradeActionBusy] = useState(false);
+  const [tradeActionError, setTradeActionError] = useState('');
+  const [serverEvents, setServerEvents] = useState<ServerEventItem[]>(
+    () => getCachedLiveFeed().events
+  );
+  const [serverDiscounts, setServerDiscounts] = useState<ServerDiscountItem[]>(
+    () => getCachedLiveFeed().discounts
+  );
   const [onlinePlayersCount, setOnlinePlayersCount] = useState(1);
   const [kickNotice, setKickNotice] = useState<KickNotice | null>(null);
   const [paused, setPaused] = useState(false);
@@ -419,9 +573,14 @@ export default function App() {
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferInitTab, setTransferInitTab] = useState<TransferTab>('send');
   const [transferPrefill, setTransferPrefill] = useState('');
+  const [donateShopBusyId, setDonateShopBusyId] = useState<ScooterId | null>(null);
+  const [donateShopNotice, setDonateShopNotice] = useState('');
+  const [antiCheatNotice, setAntiCheatNotice] = useState('');
   const [crashOverlay, setCrashOverlay] = useState(false);
   const [lostCoins, setLostCoins] = useState(0);
   const [runTrigger, setRunTrigger] = useState(0);
+  const [jumpTrigger, setJumpTrigger] = useState(0);
+  const [jumpBtnPressed, setJumpBtnPressed] = useState(false);
   const [muted, setMuted] = useState<boolean>(() => {
     const initial = loadMuted();
     sound.setMuted(initial);
@@ -462,13 +621,41 @@ export default function App() {
     }
   }, []);
 
+  const triggerJump = useCallback(() => {
+    sound.unlock();
+    setJumpTrigger((n) => n + 1);
+    setJumpBtnPressed(true);
+    window.setTimeout(() => setJumpBtnPressed(false), 180);
+    buzz(18);
+  }, [buzz]);
+
   const currentScooter = getScooter(save.cur);
+  const currentScooterStats = getEffectiveScooterStats(
+    currentScooter,
+    getScooterEquippedVesc(save.scooterVescs, currentScooter.id, save.vesc.includes(currentScooter.id)),
+    save.motors.includes(currentScooter.id),
+    getScooterEquippedAkb(save.scooterAkbs, currentScooter.id)
+  );
   const currentHelmet = getHelmet(save.curH);
   const currentOutfit = getOutfit(save.curO);
 
   useEffect(() => {
     saveState(save);
   }, [save]);
+
+  useEffect(() => {
+    savePhoneSettings(phoneSettings);
+  }, [phoneSettings]);
+
+  useEffect(() => {
+    saveMissionProgress(missions);
+  }, [missions]);
+
+  useEffect(() => {
+    if (!antiCheatNotice) return;
+    const id = window.setTimeout(() => setAntiCheatNotice(''), 6000);
+    return () => window.clearTimeout(id);
+  }, [antiCheatNotice]);
 
   // Restore saved account session on startup
   useEffect(() => {
@@ -484,24 +671,35 @@ export default function App() {
         const local = saveRef.current;
         const isFreshLocal =
           local.coins === 0 &&
+          local.blackoff === 0 &&
           local.bestRun === 0 &&
           local.own.length <= 1 &&
           local.helmets.length <= 1;
         if (
           isFreshLocal &&
-          (res.data.save.coins > 0 || res.data.save.own.length > 1 || res.data.save.vip)
+          (res.data.save.coins > 0 ||
+            (res.data.save.blackoff ?? 0) > 0 ||
+            res.data.save.own.length > 1 ||
+            res.data.save.vip)
         ) {
           setSave(normalizeServerSave(res.data.save));
         } else {
-          // Always pick up server-authoritative VIP grant or admin coin adjustment
+          // Always pick up server-authoritative VIP grant or admin coin/blackoff adjustments
           const serverVip = Boolean(res.data.save.vip);
           const coinsOverride =
             typeof res.data.coinsOverride === 'number' ? res.data.coinsOverride : null;
-          if (serverVip !== local.vip || (coinsOverride !== null && coinsOverride !== local.coins)) {
+          const blackoffOverride =
+            typeof res.data.blackoffOverride === 'number' ? res.data.blackoffOverride : null;
+          if (
+            serverVip !== local.vip ||
+            (coinsOverride !== null && coinsOverride !== local.coins) ||
+            (blackoffOverride !== null && blackoffOverride !== local.blackoff)
+          ) {
             const nextSave = {
               ...local,
               vip: serverVip,
               ...(coinsOverride !== null ? { coins: coinsOverride } : {}),
+              ...(blackoffOverride !== null ? { blackoff: blackoffOverride } : {}),
             };
             setSave(nextSave);
             syncProfile(nextSave);
@@ -509,10 +707,22 @@ export default function App() {
             syncProfile(local);
           }
         }
-      } else if (res.unauthorized) {
+      } else {
         setAuthUser(null);
         if (res.kicked) {
           setKickNotice(res.kicked);
+        } else {
+          const mustLock = hasDeviceRegistered();
+          let skipped = false;
+          try {
+            skipped = sessionStorage.getItem('bs_auth_prompt_skipped') === '1';
+          } catch {
+            skipped = false;
+          }
+          if (mustLock || !skipped) {
+            setAuthInitTab(mustLock ? 'login' : 'register');
+            setAuthOpen(true);
+          }
         }
       }
     });
@@ -525,20 +735,18 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const tick = async () => {
-      const clientId = loadWalletProfile().walletId;
+      const clientId = getPersistentVisitorId();
       const res = await pingPresenceHeartbeat(clientId, currentScooter.name);
       if (active && res) {
         setOnlinePlayersCount(Math.max(1, res.onlinePlayersCount));
         if (typeof res.totalVisits === 'number' && Number.isFinite(res.totalVisits)) {
-          setTotalPlayers((prev) => {
-            const next = Math.max(prev, Math.floor(res.totalVisits!));
-            try {
-              localStorage.setItem(VISITS_KEY, String(next));
-            } catch {
-              // Ignore storage write errors
-            }
-            return next;
-          });
+          const authoritative = Math.max(1, Math.floor(res.totalVisits));
+          setTotalPlayers(authoritative);
+          try {
+            localStorage.setItem(VISITS_KEY, String(authoritative));
+          } catch {
+            // Ignore storage write errors
+          }
         }
       }
     };
@@ -576,8 +784,14 @@ export default function App() {
           setMyRank(null);
           if (res.kicked) {
             setKickNotice(res.kicked);
+          } else if (hasDeviceRegistered()) {
+            setAuthInitTab('login');
+            setAuthOpen(true);
           }
           return;
+        }
+        if (res.antiCheatBlocked && res.antiCheatMessage) {
+          setAntiCheatNotice(res.antiCheatMessage);
         }
         if (res.ok) {
           if (res.saveOverride) {
@@ -590,12 +804,18 @@ export default function App() {
           const needCoins =
             typeof res.coinsOverride === 'number' &&
             res.coinsOverride !== Math.floor(saveRef.current.coins);
-          if (needVip || needCoins) {
+          const needBlackoff =
+            typeof res.blackoffOverride === 'number' &&
+            res.blackoffOverride !== Math.floor(saveRef.current.blackoff);
+          if (needVip || needCoins || needBlackoff) {
             setSave((prev) => {
               const updated: SaveState = {
                 ...prev,
                 ...(needVip ? { vip: res.vip! } : {}),
                 ...(needCoins ? { coins: Math.max(0, Math.floor(res.coinsOverride!)) } : {}),
+                ...(needBlackoff
+                  ? { blackoff: Math.max(0, Math.floor(res.blackoffOverride!)) }
+                  : {}),
               };
               lastSyncedSigRef.current = `${authUser.id}|${JSON.stringify(updated)}`;
               return updated;
@@ -608,6 +828,150 @@ export default function App() {
     }, 650);
     return () => window.clearTimeout(timer);
   }, [authUser, save]);
+
+  const applyServerSaveOverride = useCallback(
+    (rawSave: SyncSavePayload) => {
+      const normalized = normalizeServerSave(rawSave);
+      if (authUser) {
+        lastSyncedSigRef.current = `${authUser.id}|${JSON.stringify(normalized)}`;
+      }
+      saveRef.current = normalized;
+      setSave(normalized);
+    },
+    [authUser]
+  );
+
+  const prevPendingOutgoingRef = useRef<Set<string>>(new Set());
+
+  const refreshTrades = useCallback(async () => {
+    if (!authUser) {
+      setIncomingTrades([]);
+      setOutgoingTrades([]);
+      setTradePlayers([]);
+      return;
+    }
+    const res = await fetchTrades();
+    if (!res.ok) return;
+
+    const prevPending = prevPendingOutgoingRef.current;
+    const justAccepted = res.data.outgoing.some(
+      (t) => t.status === 'accepted' && prevPending.has(t.id)
+    );
+    prevPendingOutgoingRef.current = new Set(
+      res.data.outgoing.filter((t) => t.status === 'pending').map((t) => t.id)
+    );
+
+    setIncomingTrades(res.data.incoming);
+    setOutgoingTrades(res.data.outgoing);
+    setTradePlayers(res.data.players);
+
+    if (justAccepted) {
+      const meRes = await fetchMe();
+      if (meRes.ok && meRes.data.saveOverride) {
+        applyServerSaveOverride(meRes.data.saveOverride);
+      }
+    }
+  }, [authUser, applyServerSaveOverride]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setIncomingTrades([]);
+      setOutgoingTrades([]);
+      setTradePlayers([]);
+      setActiveIncomingTradeModal(null);
+      return;
+    }
+    void refreshTrades();
+    const id = window.setInterval(() => {
+      void refreshTrades();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [authUser, refreshTrades]);
+
+  const refreshLiveFeed = useCallback(async () => {
+    const res = await fetchServerLiveFeed();
+    if (res.ok) {
+      setServerEvents(res.data.events);
+      setServerDiscounts(res.data.discounts);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLiveFeed();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshLiveFeed();
+      }
+    };
+    const id = window.setInterval(() => {
+      void refreshLiveFeed();
+    }, 20_000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refreshLiveFeed]);
+
+  // Automatically open fullscreen incoming trade modal when a trade arrives
+  useEffect(() => {
+    if (activeIncomingTradeModal) {
+      const stillPending = incomingTrades.find((t) => t.id === activeIncomingTradeModal.id);
+      if (!stillPending) {
+        setActiveIncomingTradeModal(null);
+        setTradeActionError('');
+      }
+      return;
+    }
+    const next = incomingTrades.find((t) => !dismissedTradeIds.includes(t.id));
+    if (next) {
+      setTradeActionError('');
+      setActiveIncomingTradeModal(next);
+    }
+  }, [incomingTrades, dismissedTradeIds, activeIncomingTradeModal]);
+
+  const handleAcceptIncomingTrade = useCallback(
+    async (trade: P2PTradeOffer) => {
+      setTradeActionBusy(true);
+      setTradeActionError('');
+      const res = await acceptTradeOffer(trade.id);
+      setTradeActionBusy(false);
+      if (!res.ok) {
+        setTradeActionError(res.error);
+        return;
+      }
+      sound.playBuy();
+      if (res.data.saveOverride) {
+        applyServerSaveOverride(res.data.saveOverride);
+      }
+      setMissions((prev) => ({
+        ...prev,
+        progress: { ...prev.progress, market_1: prev.progress.market_1 + 1 },
+      }));
+      setIncomingTrades((prev) => prev.filter((t) => t.id !== trade.id));
+      setActiveIncomingTradeModal(null);
+      void refreshTrades();
+    },
+    [applyServerSaveOverride, refreshTrades]
+  );
+
+  const handleDeclineIncomingTrade = useCallback(
+    async (trade: P2PTradeOffer) => {
+      setTradeActionBusy(true);
+      setTradeActionError('');
+      const res = await declineTradeOffer(trade.id);
+      setTradeActionBusy(false);
+      if (!res.ok) {
+        setTradeActionError(res.error);
+        return;
+      }
+      sound.playTick();
+      setIncomingTrades((prev) => prev.filter((t) => t.id !== trade.id));
+      setActiveIncomingTradeModal(null);
+      void refreshTrades();
+    },
+    [refreshTrades]
+  );
 
   // Auto-open offline transfer screen when launched via a friend/bot link (?pay=... or ?claim=...)
   useEffect(() => {
@@ -808,6 +1172,8 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setTutorialOpen(false);
     setPaused(false);
@@ -835,6 +1201,7 @@ export default function App() {
     setTransferOpen(false);
     setTutorialOpen(false);
     setPaintOpen(false);
+    setPhoneOpen(false);
     setCrashOverlay(false);
     setSettingsOpen(true);
   }, [clearAllControls]);
@@ -849,6 +1216,7 @@ export default function App() {
     setTransferOpen(false);
     setTutorialOpen(false);
     setPaintOpen(false);
+    setPhoneOpen(false);
     setCrashOverlay(false);
     setPromoOpen(true);
   }, [clearAllControls]);
@@ -894,10 +1262,13 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setMode('shop');
-  }, [clearAllControls]);
+    void refreshLiveFeed();
+  }, [clearAllControls, refreshLiveFeed]);
 
   const openCases = useCallback(() => {
     clearAllControls();
@@ -906,6 +1277,8 @@ export default function App() {
     setAuthOpen(false);
     setLeaderboardOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setCasesOpen(true);
@@ -918,6 +1291,8 @@ export default function App() {
     setAuthOpen(false);
     setLeaderboardOpen(false);
     setCasesOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setDonateOpen(true);
@@ -931,10 +1306,30 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setPaintOpen(true);
   }, [clearAllControls]);
+
+  const openPhone = useCallback(() => {
+    clearAllControls();
+    setSettingsOpen(false);
+    setPromoOpen(false);
+    setAuthOpen(false);
+    setLeaderboardOpen(false);
+    setCasesOpen(false);
+    setDonateOpen(false);
+    setPaintOpen(false);
+    setTransferOpen(false);
+    setTutorialOpen(false);
+    setCrashOverlay(false);
+    if (mode === 'play') {
+      setPaused(true);
+    }
+    setPhoneOpen(true);
+    void refreshLiveFeed();
+  }, [clearAllControls, mode, refreshLiveFeed]);
 
   const openHelmets = useCallback(() => {
     clearAllControls();
@@ -944,6 +1339,8 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setMode('helmets');
@@ -957,6 +1354,8 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferOpen(false);
     setCrashOverlay(false);
     setMode('outfits');
@@ -970,6 +1369,8 @@ export default function App() {
     setLeaderboardOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setTransferInitTab(tab);
     setTransferPrefill(prefill);
     setTransferOpen(true);
@@ -984,6 +1385,8 @@ export default function App() {
       setLeaderboardOpen(false);
       setCasesOpen(false);
       setDonateOpen(false);
+      setPaintOpen(false);
+      setPhoneOpen(false);
       setAuthInitTab(tab);
       setAuthOpen(true);
     },
@@ -998,6 +1401,8 @@ export default function App() {
     setAuthOpen(false);
     setCasesOpen(false);
     setDonateOpen(false);
+    setPaintOpen(false);
+    setPhoneOpen(false);
     setLeaderboardOpen(true);
     if (authUser) {
       void syncProfile(saveRef.current);
@@ -1005,8 +1410,16 @@ export default function App() {
   }, [clearAllControls, authUser]);
 
   const handleAuthSuccess = useCallback(
-    (user: AuthUser, serverSave: SyncSavePayload, isNewRegistration: boolean) => {
+    (
+      user: AuthUser,
+      serverSave: SyncSavePayload,
+      isNewRegistration: boolean,
+      leaderboardRank?: number
+    ) => {
       setAuthUser(user);
+      if (typeof leaderboardRank === 'number' && leaderboardRank >= 1) {
+        setMyRank(leaderboardRank);
+      }
       if (!isNewRegistration) {
         setSave(normalizeServerSave(serverSave));
       }
@@ -1014,10 +1427,44 @@ export default function App() {
     []
   );
 
+  const handleFullResetSelf = useCallback(() => {
+    setSave({
+      coins: 0,
+      blackoff: 0,
+      bestRun: 0,
+      own: ['c3'],
+      cur: 'c3',
+      helmets: [...FREE_HELMET_IDS],
+      curH: 'mx_start',
+      outfits: [...FREE_OUTFITS],
+      curO: 'black_stant',
+      vip: false,
+      paints: {},
+      lights: ['stock'],
+      curLight: 'stock',
+      underglows: ['default', 'off'],
+      curUnderglow: 'default',
+      scooterAkbs: {},
+      scooterVescs: {},
+      vesc: [],
+      motors: [],
+    });
+  }, []);
+
   const handleLogout = useCallback(() => {
     setAuthUser(null);
     setMyRank(null);
-  }, []);
+    handleFullResetSelf();
+    setSettingsOpen(false);
+    setPhoneOpen(false);
+    setLeaderboardOpen(false);
+    setDonateOpen(false);
+    setMode('menu');
+    if (hasDeviceRegistered()) {
+      setAuthInitTab('login');
+      setAuthOpen(true);
+    }
+  }, [handleFullResetSelf]);
 
   const handleBankCoins = useCallback(
     (amount: number) => {
@@ -1043,27 +1490,30 @@ export default function App() {
     setSave((prev) => ({ ...prev, coins: clean }));
   }, []);
 
-  const handleFullResetSelf = useCallback(() => {
-    setSave({
-      coins: 0,
-      bestRun: 0,
-      own: ['c3'],
-      cur: 'c3',
-      helmets: ['mx_start'],
-      curH: 'mx_start',
-      outfits: [...FREE_OUTFITS],
-      curO: 'black_stant',
-      vip: false,
-      paints: {},
-      lights: ['stock'],
-      curLight: 'stock',
-      underglows: ['default', 'off'],
-      curUnderglow: 'default',
-      akbs: ['stock'],
-      curAkb: 'stock',
-      vesc: [],
-      motors: [],
-    });
+  const handleAddBlackoff = useCallback(
+    (amount: number) => {
+      const clean = Math.max(0, Math.floor(amount));
+      if (!Number.isFinite(clean) || clean <= 0) return;
+      setSave((prev) => ({ ...prev, blackoff: Math.min(100_000_000, prev.blackoff + clean) }));
+      buzz(16);
+    },
+    [buzz]
+  );
+
+  const handleRemoveBlackoff = useCallback((amount: number) => {
+    const clean = Math.max(0, Math.floor(amount));
+    if (!Number.isFinite(clean) || clean <= 0) return;
+    setSave((prev) => ({ ...prev, blackoff: Math.max(0, prev.blackoff - clean) }));
+  }, []);
+
+  const handleResetBlackoff = useCallback(() => {
+    setSave((prev) => ({ ...prev, blackoff: 0 }));
+  }, []);
+
+  const handleSetBlackoff = useCallback((amount: number) => {
+    const clean = Math.min(100_000_000, Math.max(0, Math.floor(amount)));
+    if (!Number.isFinite(clean)) return;
+    setSave((prev) => ({ ...prev, blackoff: clean }));
   }, []);
 
   const handleDeleteAccount = useCallback(() => {
@@ -1078,7 +1528,16 @@ export default function App() {
   const handleSetPaint = useCallback((scooterId: ScooterId, paint: ScooterPaint | null) => {
     setSave((prev) => {
       const nextPaints: ScooterPaintMap = { ...(prev.paints ?? {}) };
-      if (!paint || (!paint.primary && !paint.secondary)) {
+      const hasAny = Boolean(
+        paint &&
+          (paint.primary ||
+            paint.secondary ||
+            paint.swingarm ||
+            paint.deck ||
+            paint.stem ||
+            paint.bars)
+      );
+      if (!paint || !hasAny) {
         delete nextPaints[scooterId];
       } else {
         nextPaints[scooterId] = paint;
@@ -1143,61 +1602,186 @@ export default function App() {
     });
   }, []);
 
-  const handleSelectAkb = useCallback((id: AkbId) => {
+  const handleBuyVescToInventory = useCallback((scooterId: ScooterId, id: VescId): boolean => {
+    const spec = getScooterVesc(id);
+    const curState = saveRef.current;
+    const curOwned = getScooterOwnedVescs(
+      curState.scooterVescs,
+      scooterId,
+      curState.vesc.includes(scooterId)
+    );
+    if (curOwned.includes(id) || spec.price === 0) return true;
+    if (Math.floor(curState.coins) < spec.price) return false;
+    sound.playBuy();
+    const curEquipped = getScooterEquippedVesc(
+      curState.scooterVescs,
+      scooterId,
+      curState.vesc.includes(scooterId)
+    );
+    const nextOwned = [...curOwned, id];
+    const nextVescs: ScooterVescMap = {
+      ...curState.scooterVescs,
+      [scooterId]: { owned: nextOwned, cur: curEquipped },
+    };
+    saveRef.current = {
+      ...curState,
+      coins: curState.coins - spec.price,
+      scooterVescs: nextVescs,
+    };
     setSave((prev) => {
-      if (id !== 'stock' && !prev.akbs.includes(id)) return prev;
-      return { ...prev, curAkb: id };
-    });
-  }, []);
-
-  const handleBuyAkb = useCallback((id: AkbId) => {
-    const spec = getScooterAkb(id);
-    setSave((prev) => {
-      if (prev.akbs.includes(id) || spec.price === 0) {
-        return {
-          ...prev,
-          akbs: prev.akbs.includes(id) ? prev.akbs : [...prev.akbs, id],
-          curAkb: id,
-        };
-      }
-      if (prev.coins < spec.price) return prev;
-      sound.playBuy();
+      const owned = getScooterOwnedVescs(
+        prev.scooterVescs,
+        scooterId,
+        prev.vesc.includes(scooterId)
+      );
+      if (owned.includes(id) || Math.floor(prev.coins) < spec.price) return prev;
+      const equipped = getScooterEquippedVesc(
+        prev.scooterVescs,
+        scooterId,
+        prev.vesc.includes(scooterId)
+      );
       return {
         ...prev,
         coins: prev.coins - spec.price,
-        akbs: [...prev.akbs, id],
-        curAkb: id,
+        scooterVescs: {
+          ...prev.scooterVescs,
+          [scooterId]: { owned: [...owned, id], cur: equipped },
+        },
       };
     });
+    return true;
   }, []);
 
-  const handleBuyVesc = useCallback((scooterId: ScooterId) => {
-    const s = getScooter(scooterId);
-    const price = getVescPrice(s);
+  const handleBuyAkbToInventory = useCallback((scooterId: ScooterId, id: AkbId): boolean => {
+    const spec = getScooterAkb(id);
+    const curState = saveRef.current;
+    const curOwned = getScooterOwnedAkbs(curState.scooterAkbs, scooterId);
+    if (curOwned.includes(id) || spec.price === 0) return true;
+    if (Math.floor(curState.coins) < spec.price) return false;
+    sound.playBuy();
+    const curEquipped = getScooterEquippedAkb(curState.scooterAkbs, scooterId);
+    const nextOwned = [...curOwned, id];
+    saveRef.current = {
+      ...curState,
+      coins: curState.coins - spec.price,
+      scooterAkbs: {
+        ...curState.scooterAkbs,
+        [scooterId]: { owned: nextOwned, cur: curEquipped },
+      },
+    };
     setSave((prev) => {
-      if (prev.vesc.includes(scooterId) || prev.coins < price) return prev;
-      sound.playBuy();
+      const owned = getScooterOwnedAkbs(prev.scooterAkbs, scooterId);
+      if (owned.includes(id) || Math.floor(prev.coins) < spec.price) return prev;
+      const equipped = getScooterEquippedAkb(prev.scooterAkbs, scooterId);
       return {
         ...prev,
-        coins: prev.coins - price,
-        vesc: [...prev.vesc, scooterId],
+        coins: prev.coins - spec.price,
+        scooterAkbs: {
+          ...prev.scooterAkbs,
+          [scooterId]: { owned: [...owned, id], cur: equipped },
+        },
       };
     });
+    return true;
   }, []);
 
-  const handleBuySecondMotor = useCallback((scooterId: ScooterId) => {
-    const s = getScooter(scooterId);
-    const price = getSecondMotorPrice(s);
-    setSave((prev) => {
-      if (prev.motors.includes(scooterId) || prev.coins < price) return prev;
-      sound.playBuy();
-      return {
-        ...prev,
-        coins: prev.coins - price,
-        motors: [...prev.motors, scooterId],
+  const handleCompleteDeckInstall = useCallback(
+    (scooterId: ScooterId, vescId: VescId, akbId: AkbId, fee: number): boolean => {
+      const cleanFee = Math.max(0, Math.floor(fee));
+      const curState = saveRef.current;
+      if (cleanFee > 0 && Math.floor(curState.coins) < cleanFee) return false;
+      const ownedVescs = getScooterOwnedVescs(
+        curState.scooterVescs,
+        scooterId,
+        curState.vesc.includes(scooterId)
+      );
+      const ownedAkbs = getScooterOwnedAkbs(curState.scooterAkbs, scooterId);
+      const finalVesc: VescId = ownedVescs.includes(vescId) ? vescId : 'stock';
+      const finalAkb: AkbId = ownedAkbs.includes(akbId) ? akbId : 'stock';
+      const nextVescs: ScooterVescMap = {
+        ...curState.scooterVescs,
+        [scooterId]: { owned: ownedVescs, cur: finalVesc },
       };
-    });
-  }, []);
+      const nextAkbs: ScooterAkbMap = {
+        ...curState.scooterAkbs,
+        [scooterId]: { owned: ownedAkbs, cur: finalAkb },
+      };
+      const nextLegacyVesc =
+        finalVesc !== 'stock'
+          ? curState.vesc.includes(scooterId)
+            ? curState.vesc
+            : [...curState.vesc, scooterId]
+          : curState.vesc.filter((v) => v !== scooterId);
+
+      saveRef.current = {
+        ...curState,
+        coins: curState.coins - cleanFee,
+        scooterVescs: nextVescs,
+        scooterAkbs: nextAkbs,
+        vesc: nextLegacyVesc,
+      };
+      setSave((prev) => {
+        if (cleanFee > 0 && Math.floor(prev.coins) < cleanFee) return prev;
+        const pOwnedVesc = getScooterOwnedVescs(
+          prev.scooterVescs,
+          scooterId,
+          prev.vesc.includes(scooterId)
+        );
+        const pOwnedAkb = getScooterOwnedAkbs(prev.scooterAkbs, scooterId);
+        const pFinalVesc: VescId = pOwnedVesc.includes(vescId) ? vescId : 'stock';
+        const pFinalAkb: AkbId = pOwnedAkb.includes(akbId) ? akbId : 'stock';
+        return {
+          ...prev,
+          coins: prev.coins - cleanFee,
+          scooterVescs: {
+            ...prev.scooterVescs,
+            [scooterId]: { owned: pOwnedVesc, cur: pFinalVesc },
+          },
+          scooterAkbs: {
+            ...prev.scooterAkbs,
+            [scooterId]: { owned: pOwnedAkb, cur: pFinalAkb },
+          },
+          vesc:
+            pFinalVesc !== 'stock'
+              ? prev.vesc.includes(scooterId)
+                ? prev.vesc
+                : [...prev.vesc, scooterId]
+              : prev.vesc.filter((v) => v !== scooterId),
+        };
+      });
+      return true;
+    },
+    []
+  );
+
+  const handleCompleteMotorInstall = useCallback(
+    (scooterId: ScooterId, totalFee: number): boolean => {
+      const cleanFee = Math.max(0, Math.floor(totalFee));
+      const curState = saveRef.current;
+      if (cleanFee > 0 && Math.floor(curState.coins) < cleanFee) return false;
+      const nextMotors = curState.motors.includes(scooterId)
+        ? curState.motors
+        : [...curState.motors, scooterId];
+      saveRef.current = {
+        ...curState,
+        coins: curState.coins - cleanFee,
+        motors: nextMotors,
+      };
+      setSave((prev) => {
+        if (cleanFee > 0 && Math.floor(prev.coins) < cleanFee) return prev;
+        const updatedMotors = prev.motors.includes(scooterId)
+          ? prev.motors
+          : [...prev.motors, scooterId];
+        return {
+          ...prev,
+          coins: prev.coins - cleanFee,
+          motors: updatedMotors,
+        };
+      });
+      return true;
+    },
+    []
+  );
 
   const handleNewBest = useCallback((best: number) => {
     setSave((prev) => (best > prev.bestRun ? { ...prev, bestRun: best } : prev));
@@ -1234,20 +1818,83 @@ export default function App() {
     setSave((prev) => ({ ...prev, cur: id }));
   }, []);
 
-  const handleBuyScooter = useCallback((id: ScooterId) => {
-    const scooter = getScooter(id);
-    if (scooter.caseOnly) return;
-    setSave((prev) => {
-      if (prev.own.includes(id) || prev.coins < scooter.price) return prev;
+  const handleBuyScooter = useCallback(
+    (id: ScooterId) => {
+      const scooter = getScooter(id);
+      if (scooter.caseOnly || scooter.donatePrice) return;
+      const { finalPrice } = getScooterDiscountInfo(id, scooter.price, serverDiscounts);
+      setSave((prev) => {
+        if (prev.own.includes(id) || prev.coins < finalPrice) return prev;
+        sound.playBuy();
+        return {
+          ...prev,
+          coins: prev.coins - finalPrice,
+          own: [...prev.own, id],
+          cur: id,
+        };
+      });
+    },
+    [serverDiscounts]
+  );
+
+  const handleBuyDonateScooter = useCallback(
+    async (id: ScooterId) => {
+      const scooter = getScooter(id);
+      const cost = getScooterBlackoffPrice(scooter);
+      if (cost <= 0) return;
+      if (saveRef.current.own.includes(id)) {
+        setSave((prev) => ({ ...prev, cur: id }));
+        return;
+      }
+      if (donateShopBusyId) return;
+      setDonateShopNotice('');
+      const tok = getStoredToken();
+      if (authUser && tok && !tok.startsWith('local_tok_')) {
+        setDonateShopBusyId(id);
+        const res = await buyDonateScooterServer(id);
+        setDonateShopBusyId(null);
+        if (!res.ok) {
+          setDonateShopNotice(res.error);
+          return;
+        }
+        sound.playBuy();
+        setSave((prev) => {
+          const nextOwn = res.data.own.filter((x): x is ScooterId =>
+            VALID_SCOOTERS.includes(x as ScooterId)
+          );
+          if (!nextOwn.includes(id)) nextOwn.push(id);
+          const next: SaveState = {
+            ...prev,
+            blackoff: Math.max(0, Math.floor(res.data.blackoff)),
+            own: nextOwn,
+            cur: id,
+          };
+          lastSyncedSigRef.current = `${authUser.id}|${JSON.stringify(next)}`;
+          saveRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (saveRef.current.blackoff < cost) {
+        setDonateShopNotice(
+          `Нужно ${cost.toLocaleString('ru-RU')} blackoff для покупки ${scooter.name}.`
+        );
+        return;
+      }
       sound.playBuy();
-      return {
-        ...prev,
-        coins: prev.coins - scooter.price,
-        own: [...prev.own, id],
-        cur: id,
-      };
-    });
-  }, []);
+      setSave((prev) => {
+        if (prev.own.includes(id) || prev.blackoff < cost) return prev;
+        return {
+          ...prev,
+          blackoff: prev.blackoff - cost,
+          own: [...prev.own, id],
+          cur: id,
+        };
+      });
+    },
+    [authUser, donateShopBusyId]
+  );
 
   const handleAdminSelectScooter = useCallback((id: ScooterId) => {
     setSave((prev) => ({
@@ -1263,6 +1910,114 @@ export default function App() {
       own: [...VALID_SCOOTERS],
     }));
   }, []);
+
+  const handleRideStats = useCallback(
+    (stats: {
+      bankedCoins: number;
+      wheelieM: number;
+      maxKmh: number;
+      usedFlamingo: boolean;
+      usedStunt: boolean;
+    }) => {
+      setMissions((prev) => ({
+        ...prev,
+        progress: {
+          ...prev.progress,
+          bank_1k: prev.progress.bank_1k + Math.max(0, Math.floor(stats.bankedCoins)),
+          dist_150: Math.max(prev.progress.dist_150, Math.floor(stats.wheelieM)),
+          single_2500: Math.max(prev.progress.single_2500, Math.floor(stats.bankedCoins)),
+          stunt_5: prev.progress.stunt_5 + (stats.usedStunt ? 1 : 0),
+          flamingo_1: prev.progress.flamingo_1 + (stats.usedFlamingo ? 1 : 0),
+          speed_100: Math.max(prev.progress.speed_100, Math.floor(stats.maxKmh)),
+        },
+      }));
+    },
+    []
+  );
+
+  const handleClaimMission = useCallback((id: MissionId, reward: number) => {
+    setMissions((prev) => {
+      if (prev.claimed[id]) return prev;
+      setSave((s) => ({ ...s, coins: s.coins + reward }));
+      return {
+        ...prev,
+        claimed: { ...prev.claimed, [id]: true },
+      };
+    });
+  }, []);
+
+  const handleResetMissions = useCallback(() => {
+    setMissions(getEmptyMissions());
+  }, []);
+
+  const handleSellScooterGov = useCallback((id: ScooterId, payout: number) => {
+    if (id === 'c3') return;
+    setSave((prev) => {
+      if (!prev.own.includes(id)) return prev;
+      const nextOwn = prev.own.filter((s) => s !== id);
+      if (!nextOwn.includes('c3')) nextOwn.unshift('c3');
+      const nextCur = prev.cur === id ? nextOwn[0] ?? 'c3' : prev.cur;
+      const nextAkbs = { ...prev.scooterAkbs };
+      delete nextAkbs[id];
+      const nextVescs = { ...prev.scooterVescs };
+      delete nextVescs[id];
+      return {
+        ...prev,
+        coins: prev.coins + Math.max(0, Math.floor(payout)),
+        own: nextOwn,
+        cur: nextCur,
+        scooterAkbs: nextAkbs,
+        scooterVescs: nextVescs,
+        vesc: prev.vesc.filter((v) => v !== id),
+        motors: prev.motors.filter((m) => m !== id),
+      };
+    });
+  }, []);
+
+  const handleTradeScooter = useCallback(
+    (giveId: ScooterId, wantId: ScooterId, coinDiff: number) => {
+      if (giveId === 'c3') return;
+      const cleanDiff = Math.round(coinDiff);
+      setSave((prev) => {
+        if (!prev.own.includes(giveId)) return prev;
+        if (cleanDiff > 0 && prev.coins < cleanDiff) return prev;
+        const withoutGive = prev.own.filter((s) => s !== giveId);
+        if (!withoutGive.includes('c3')) withoutGive.unshift('c3');
+        const nextOwn = withoutGive.includes(wantId) ? withoutGive : [...withoutGive, wantId];
+        const nextAkbs = { ...prev.scooterAkbs };
+        delete nextAkbs[giveId];
+        const nextVescs = { ...prev.scooterVescs };
+        delete nextVescs[giveId];
+        return {
+          ...prev,
+          coins: Math.max(0, prev.coins - cleanDiff),
+          own: nextOwn,
+          cur: wantId,
+          scooterAkbs: nextAkbs,
+          scooterVescs: nextVescs,
+          vesc: prev.vesc.filter((v) => v !== giveId),
+          motors: prev.motors.filter((m) => m !== giveId),
+        };
+      });
+      setMissions((prev) => ({
+        ...prev,
+        progress: { ...prev.progress, market_1: prev.progress.market_1 + 1 },
+      }));
+    },
+    []
+  );
+
+  const handleFullResetGameFromPhone = useCallback(() => {
+    handleFullResetSelf();
+    setMissions(getEmptyMissions());
+    try {
+      localStorage.removeItem('bs_phone_avito_v1');
+    } catch {
+      // Ignore storage cleanup errors
+    }
+    setPhoneOpen(false);
+    setMode('menu');
+  }, [handleFullResetSelf]);
 
   const handleSpendForCase = useCallback(() => {
     if (saveRef.current.coins < SCOOTER_CASE_PRICE) return false;
@@ -1438,7 +2193,8 @@ export default function App() {
         leaderboardOpen ||
         casesOpen ||
         donateOpen ||
-        paintOpen
+        paintOpen ||
+        phoneOpen
       )
         return;
       if (mode === 'play') {
@@ -1489,6 +2245,9 @@ export default function App() {
           e.preventDefault();
           sound.unlock();
           setFlamingo(!flamingoRef.current);
+        } else if ((e.code === 'KeyE' || e.code === 'KeyJ' || e.code === 'KeyQ') && !e.repeat) {
+          e.preventDefault();
+          triggerJump();
         } else if (e.code === 'KeyH') {
           e.preventDefault();
           if (e.repeat) return;
@@ -1568,6 +2327,7 @@ export default function App() {
     casesOpen,
     donateOpen,
     paintOpen,
+    phoneOpen,
     tutorialOpen,
     crashOverlay,
     closeTutorial,
@@ -1582,6 +2342,7 @@ export default function App() {
     setFlamingo,
     currentScooter.seated,
     setHorn,
+    triggerJump,
     clearAllControls,
     openMenu,
     startGame,
@@ -1610,8 +2371,12 @@ export default function App() {
         paints={save.paints}
         lightId={save.curLight}
         underglowId={save.curUnderglow}
-        akbId={save.curAkb}
-        hasVesc={save.vesc.includes(save.cur)}
+        akbId={getScooterEquippedAkb(save.scooterAkbs, save.cur)}
+        vescId={getScooterEquippedVesc(save.scooterVescs, save.cur, save.vesc.includes(save.cur))}
+        hasVesc={
+          getScooterEquippedVesc(save.scooterVescs, save.cur, save.vesc.includes(save.cur)) !==
+          'stock'
+        }
         hasSecondMotor={save.motors.includes(save.cur)}
         gasRef={gasRef}
         brakeRef={brakeRef}
@@ -1621,6 +2386,7 @@ export default function App() {
         stemFootRef={stemFootRef}
         flamingoRef={flamingoRef}
         runTrigger={runTrigger}
+        jumpTrigger={jumpTrigger}
         paused={
           paused ||
           tutorialOpen ||
@@ -1631,6 +2397,7 @@ export default function App() {
           casesOpen ||
           donateOpen ||
           paintOpen ||
+          phoneOpen ||
           transferOpen
         }
         onBankCoins={handleBankCoins}
@@ -1638,20 +2405,42 @@ export default function App() {
         onCrashStart={handleCrashStart}
         onCrashFinish={handleCrashFinish}
         onAutoReleaseNoHands={handleAutoReleaseNoHands}
+        onRideStats={handleRideStats}
       />
 
-      {/* Top-right compact utility bar during gameplay (only Day/Night + Pause) */}
-      {mode === 'play' && !paused && (
+      {/* Top-right utility bar during gameplay (Телефон + Day/Night + Pause) */}
+      {mode === 'play' && !paused && !phoneOpen && (
         <div
-          className="fixed right-3 z-20 flex items-center gap-1.5"
+          className="fixed right-3 z-20 flex items-center gap-2"
           style={{ top: 'max(10px, env(safe-area-inset-top, 10px))' }}
         >
+          <button
+            type="button"
+            onClick={openPhone}
+            aria-label="Телефон"
+            title="Телефон"
+            className="relative h-11 px-3 rounded-2xl bg-[#10141e]/85 hover:bg-[#171d2c]/95 active:scale-95 text-white font-display font-bold text-xs sm:text-sm flex items-center gap-2 border border-white/18 shadow-[0_6px_18px_rgba(0,0,0,0.45)] backdrop-blur-md transition whitespace-nowrap"
+          >
+            {/* Miniature Titanium iPhone 16 Icon */}
+            <span className="w-[15px] h-[25px] rounded-[4.5px] p-[1.5px] bg-gradient-to-b from-[#b4bac4] via-[#5d6370] to-[#2e323b] shadow-sm flex shrink-0">
+              <span className="w-full h-full rounded-[3px] bg-gradient-to-b from-[#0b2545] via-[#1d4ed8] to-[#0f172a] relative flex flex-col items-center justify-between py-[2px] overflow-hidden">
+                <span className="w-[6px] h-[1.5px] rounded-full bg-black/90" />
+                <span className="w-[7px] h-[1px] rounded-full bg-white/75" />
+              </span>
+            </span>
+            <span>Телефон</span>
+            {incomingTrades.length > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#ff3b30] text-white text-[10px] font-bold font-mono-num flex items-center justify-center shadow">
+                {incomingTrades.length}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={toggleTimeOfDay}
             aria-label={timeOfDay === 'night' ? 'Переключить на день' : 'Переключить на ночь'}
             title={timeOfDay === 'night' ? 'День' : 'Ночь'}
-            className="h-10 w-10 flex items-center justify-center rounded-xl bg-black/50 hover:bg-black/65 active:scale-95 text-[#ffd34d] border border-white/12 backdrop-blur-sm transition"
+            className="h-11 w-11 flex items-center justify-center rounded-2xl bg-[#10141e]/80 hover:bg-[#171d2c]/92 active:scale-95 text-[#ffd34d] border border-white/15 shadow-[0_6px_18px_rgba(0,0,0,0.4)] backdrop-blur-md transition"
           >
             {timeOfDay === 'night' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4 text-sky-300" />}
           </button>
@@ -1660,7 +2449,7 @@ export default function App() {
             onClick={pauseGame}
             aria-label="Пауза"
             title="Пауза (P / Esc)"
-            className="h-10 px-3 sm:px-3.5 rounded-xl bg-black/55 hover:bg-black/70 active:scale-95 text-white font-bold text-sm flex items-center gap-1.5 border border-white/15 backdrop-blur-sm transition whitespace-nowrap"
+            className="h-11 px-3 sm:px-3.5 rounded-2xl bg-[#10141e]/80 hover:bg-[#171d2c]/92 active:scale-95 text-white font-bold text-sm flex items-center gap-1.5 border border-white/15 shadow-[0_6px_18px_rgba(0,0,0,0.4)] backdrop-blur-md transition whitespace-nowrap"
           >
             <Pause className="w-4 h-4 fill-current text-[#ff8b4a]" />
             <span className="hidden sm:inline">Пауза</span>
@@ -1671,25 +2460,210 @@ export default function App() {
       {/* Pause Menu Overlay */}
       {mode === 'play' && paused && !tutorialOpen && (
         <div
-          className="fixed inset-0 z-30 flex items-start justify-center p-4 bg-[#0a0d12]/74 backdrop-blur-[3px] overflow-y-auto mobile-scroll"
+          className="fixed inset-0 z-30 flex items-start justify-center p-3 sm:p-5 bg-[#080b12]/78 backdrop-blur-md overflow-y-auto mobile-scroll"
           style={{
-            paddingTop: 'max(16px, env(safe-area-inset-top, 16px))',
-            paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))',
+            paddingTop: 'max(14px, env(safe-area-inset-top, 14px))',
+            paddingBottom: 'max(14px, env(safe-area-inset-bottom, 14px))',
           }}
         >
-          <div className="w-full max-w-sm rounded-2xl bg-[#161c24]/96 border border-white/12 p-5 sm:p-6 text-center shadow-2xl my-auto">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#ff6a1a]/15 border border-[#ff6a1a]/35 text-[#ff8b4a] text-[11px] font-extrabold uppercase tracking-wider mb-2">
-              <Pause className="w-3.5 h-3.5 fill-current" />
-              Игра на паузе
+          <div className="w-full max-w-[500px] rounded-2xl bg-[#131821]/96 border border-white/12 p-4 sm:p-5 shadow-2xl my-auto space-y-3.5">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-display text-2xl sm:text-3xl font-black text-white leading-none tracking-tight">
+                  Пауза
+                </h2>
+                <div className="mt-1.5 flex items-center gap-1.5 text-xs text-white/65 font-mono-num flex-wrap">
+                  <span className="text-white/95 font-semibold">{currentScooter.name}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>до {currentScooterStats.maxKmh} км/ч</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Рекорд {save.bestRun.toLocaleString('ru-RU')}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-300 font-bold">
+                    {Math.floor(save.coins).toLocaleString('ru-RU')} бл.
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playTick();
+                    setPauseAvatarEdit((v) => !v);
+                  }}
+                  aria-expanded={pauseAvatarEdit}
+                  title="Выбрать шлем и одежду"
+                  className={`h-9 px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+                    pauseAvatarEdit
+                      ? 'bg-[#ff6a1a] border-[#ff6a1a] text-white'
+                      : 'bg-white/8 hover:bg-white/14 border-white/12 text-white/85'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Стиль</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={muted ? 'Включить звук' : 'Выключить звук'}
+                  title={muted ? 'Звук выкл' : 'Звук вкл'}
+                  className="w-9 h-9 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 flex items-center justify-center transition"
+                >
+                  {muted ? (
+                    <VolumeX className="w-4 h-4 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-emerald-400" />
+                  )}
+                </button>
+              </div>
             </div>
-            <h2 className="font-display text-3xl font-black text-white leading-tight">
-              ПАУЗА
-            </h2>
-            <p className="text-xs text-white/65 font-mono-num mt-1 mb-5">
-              {currentScooter.name} · 🪙 {Math.floor(save.coins).toLocaleString('ru-RU')}
-            </p>
 
-            <div className="flex flex-col gap-2.5">
+            {/* Live Front-Facing Rider Avatar + Scooter Showcase */}
+            <RiderAvatarStage
+              outfitId={save.curO}
+              helmetId={save.curH}
+              scooter={currentScooter}
+              paint={save.paints?.[currentScooter.id]}
+              lightId={save.curLight}
+              underglowId={save.curUnderglow}
+              timeOfDay={timeOfDay}
+            />
+
+            {/* Optional Inline Avatar Helmet, Outfit, Pose & Scene Picker */}
+            {pauseAvatarEdit && (
+              <div className="rounded-xl bg-black/35 border border-white/10 p-3 space-y-2.5">
+                <div>
+                  <div className="text-[11px] font-semibold text-white/60 mb-1.5">
+                    Шлем ({save.helmets.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {save.helmets.map((hid) => {
+                      const h = getHelmet(hid);
+                      const active = save.curH === hid;
+                      return (
+                        <button
+                          key={hid}
+                          type="button"
+                          onClick={() => {
+                            sound.playTick();
+                            handleEquipHelmet(hid);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                            active
+                              ? 'bg-teal-500 text-[#051a17]'
+                              : 'bg-white/8 hover:bg-white/14 text-white/85'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                            style={{ backgroundColor: h.shell }}
+                          />
+                          <span>{h.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-semibold text-white/60 mb-1.5">
+                    Одежда ({save.outfits.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {save.outfits.map((oid) => {
+                      const o = getOutfit(oid);
+                      const active = save.curO === oid;
+                      return (
+                        <button
+                          key={oid}
+                          type="button"
+                          onClick={() => {
+                            sound.playTick();
+                            handlePickOutfit(oid);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                            active
+                              ? 'bg-purple-500 text-white'
+                              : 'bg-white/8 hover:bg-white/14 text-white/85'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                            style={{ backgroundColor: o.hoodie }}
+                          />
+                          <span>{o.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Environment Switcher (Map + Time + Weather) */}
+            <div className="rounded-xl bg-white/[0.04] border border-white/10 p-2.5 space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {MAPS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      sound.playTick();
+                      handleSelectMap(m.id);
+                    }}
+                    className={`h-8 px-2 rounded-lg text-xs font-semibold truncate transition ${
+                      mapId === m.id
+                        ? 'bg-[#ff6a1a] text-white shadow-sm'
+                        : 'bg-white/6 hover:bg-white/12 text-white/75'
+                    }`}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playTick();
+                    toggleTimeOfDay();
+                  }}
+                  className="h-8 px-2 rounded-lg bg-white/8 hover:bg-white/14 text-white text-xs font-semibold flex items-center justify-center gap-1 border border-white/10 transition"
+                >
+                  {timeOfDay === 'night' ? (
+                    <>
+                      <Moon className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                      <span className="truncate">Ночь</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span className="truncate">День</span>
+                    </>
+                  )}
+                </button>
+                {WEATHERS.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      sound.playTick();
+                      handleSelectWeather(w.id);
+                    }}
+                    className={`h-8 px-1 rounded-lg text-[11px] font-semibold truncate transition ${
+                      weather === w.id
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/6 hover:bg-white/12 text-white/70'
+                    }`}
+                  >
+                    {w.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Main Actions */}
+            <div className="flex flex-col gap-2">
               <button
                 type="button"
                 onClick={resumeGame}
@@ -1699,50 +2673,30 @@ export default function App() {
                 Продолжить
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={toggleTimeOfDay}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
-                >
-                  {timeOfDay === 'night' ? (
-                    <>
-                      <Moon className="w-4 h-4 text-indigo-300" />
-                      Ночь
-                    </>
-                  ) : (
-                    <>
-                      <Sun className="w-4 h-4 text-amber-300" />
-                      День
-                    </>
-                  )}
-                </button>
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={openSettings}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
+                  className="h-11 rounded-xl bg-[#202937] hover:bg-[#2a3648] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
                 >
-                  <Settings className="w-4 h-4 text-[#ff8b4a]" />
-                  Настройки
+                  <Settings className="w-4 h-4 text-[#ff8b4a] shrink-0" />
+                  <span>Настройки</span>
                 </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={startGame}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
+                  className="h-11 rounded-xl bg-[#202937] hover:bg-[#2a3648] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
                 >
-                  <RotateCcw className="w-4 h-4 text-[#ff8b4a]" />
-                  Заново
+                  <RotateCcw className="w-4 h-4 text-[#ff8b4a] shrink-0" />
+                  <span>Заново</span>
                 </button>
                 <button
                   type="button"
                   onClick={openMenu}
-                  className="h-11 rounded-xl bg-white/6 hover:bg-white/12 text-white/90 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
+                  className="h-11 rounded-xl bg-white/8 hover:bg-white/14 text-white/90 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap"
                 >
-                  <Home className="w-4 h-4" />
-                  В меню
+                  <Home className="w-4 h-4 shrink-0" />
+                  <span>В меню</span>
                 </button>
               </div>
             </div>
@@ -1791,11 +2745,12 @@ export default function App() {
                 >
                   <circle cx="14" cy="37" r="4.5" />
                   <circle cx="38" cy="25" r="4.2" />
-                  <path d="M18.5 34.8 L32.5 28 L29 14" />
-                  <path d="M21 32 L20 20.5" />
-                  <path d="M20 20.5 L27.5 17.5 L21.5 24" />
-                  <path d="M20 20.5 L21 12 L29 14" />
-                  <circle cx="22" cy="7.8" r="2.7" fill="currentColor" stroke="none" />
+                  <path d="M18 35 L32.5 28 L29.5 14" />
+                  <path d="M16 27 L25 25" />
+                  <path d="M18.5 26 L20 22 L20.5 18" />
+                  <path d="M22.5 25.5 L23.2 21.8 L20.5 18" />
+                  <path d="M20.5 18 L22 11.5 L29.5 14" />
+                  <circle cx="22.8" cy="7.5" r="2.7" fill="currentColor" stroke="none" />
                 </svg>
                 <span className="text-[6.8px] sm:text-[8px] font-display font-extrabold tracking-tight leading-none uppercase">
                   ФЛАМИНГО
@@ -1991,7 +2946,7 @@ export default function App() {
 
           {/* Horn Touch Button above left Brake zone (also bound to H on keyboard) */}
           <div
-            className="fixed z-20 flex items-center"
+            className="fixed z-20 flex items-center gap-2"
             style={{
               left: 'max(10px, env(safe-area-inset-left, 10px))',
               bottom: 'calc(max(10px, env(safe-area-inset-bottom, 10px)) + clamp(120px, 36dvh, 215px) + 8px)',
@@ -2024,6 +2979,40 @@ export default function App() {
               </svg>
               <span className="text-[7.5px] sm:text-[8.5px] font-display font-extrabold tracking-wide leading-none uppercase">
                 КЛАКСОН
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Прыжок"
+              title="Прыжок (E)"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                triggerJump();
+              }}
+              onDoubleClick={(e) => e.preventDefault()}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`min-w-[54px] h-[52px] sm:min-w-[64px] sm:h-[60px] [@media(max-height:500px)]:h-[46px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 border transition select-none touch-none ${
+                jumpBtnPressed
+                  ? 'bg-emerald-500/45 border-emerald-300/90 text-white scale-95'
+                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.14] text-white/55'
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="w-5 h-5 sm:w-6 sm:h-6 [@media(max-height:500px)]:w-4.5 [@media(max-height:500px)]:h-4.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 16V4" />
+                <path d="m7 9 5-5 5 5" />
+                <path d="M5 20h14" />
+              </svg>
+              <span className="text-[7.5px] sm:text-[8.5px] font-display font-extrabold tracking-wide leading-none uppercase">
+                ПРЫЖОК
               </span>
             </button>
           </div>
@@ -2102,245 +3091,7 @@ export default function App() {
         </>
       )}
 
-      {/* Main Menu Overlay */}
-      {mode === 'menu' && (
-        <div
-          className="fixed inset-0 z-30 flex items-start justify-center p-3.5 sm:p-4 bg-[#0a0d12]/72 backdrop-blur-[2px] overflow-y-auto mobile-scroll"
-          style={{
-            paddingTop: 'max(14px, env(safe-area-inset-top, 14px))',
-            paddingBottom: 'max(14px, env(safe-area-inset-bottom, 14px))',
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl bg-[#161c24]/95 border border-white/10 p-5 sm:p-6 text-center shadow-2xl my-auto">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                <div className="text-sm font-semibold text-white/85 font-mono-num truncate">
-                  🪙 {Math.floor(save.coins).toLocaleString('ru-RU')}
-                </div>
-                {save.vip && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#ffd34d]/20 border border-[#ffd34d]/50 text-[#ffd34d] text-[10px] font-extrabold shrink-0">
-                    VIP ×2
-                  </span>
-                )}
-                <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px] font-bold font-mono-num shrink-0"
-                  title="Игроки в игре прямо сейчас"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Онлайн: {onlinePlayersCount}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={toggleTimeOfDay}
-                  aria-label={timeOfDay === 'night' ? 'Переключить на день' : 'Переключить на ночь'}
-                  title={timeOfDay === 'night' ? 'День' : 'Ночь'}
-                  className="h-9 w-9 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-[#ffd34d] transition"
-                >
-                  {timeOfDay === 'night' ? (
-                    <Sun className="w-4 h-4" />
-                  ) : (
-                    <Moon className="w-4 h-4 text-sky-300" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={openSettings}
-                  aria-label="Настройки"
-                  className="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/85 text-xs font-bold transition"
-                >
-                  <Settings className="w-4 h-4 text-[#ff8b4a]" />
-                  <span className="hidden sm:inline">Настройки</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3.5 text-left mb-4">
-              <img
-                src="/pwa-192x192.png?v=2"
-                alt="BLACK STANT"
-                className="w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-2xl border border-[#ff6a1a]/35 shadow-lg shrink-0 object-cover"
-              />
-              <div className="min-w-0">
-                <h1 className="font-display text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
-                  BLACK STANT
-                </h1>
-                <p className="text-xs sm:text-sm text-white/68 mt-1 leading-snug">
-                  Держи газ — поднимай колесо. Опусти до падения, чтобы забрать монеты!
-                </p>
-              </div>
-            </div>
-
-            {/* Current scooter & motocross helmet summary */}
-            <div className="mb-5 rounded-xl bg-[#1e2631] border border-white/8 p-3.5 flex items-center gap-3.5 text-left">
-              <div className="w-20 h-20 shrink-0 rounded-lg bg-[#e8edf3] flex items-center justify-center p-1.5">
-                <ScooterThumb
-                  scooter={currentScooter}
-                  paint={save.paints?.[currentScooter.id]}
-                  className="w-full h-full object-contain drop-shadow-sm"
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="font-display text-lg font-bold text-white truncate">
-                  {currentScooter.name}
-                </div>
-                {(() => {
-                  const curHasVesc = save.vesc.includes(currentScooter.id);
-                  const curHasMotor = save.motors.includes(currentScooter.id);
-                  const curAkbSpec = getScooterAkb(save.curAkb);
-                  const curStats = getEffectiveScooterStats(
-                    currentScooter,
-                    curHasVesc,
-                    curHasMotor,
-                    save.curAkb
-                  );
-                  return (
-                    <div className="text-xs text-white/70 font-mono-num">
-                      до {curStats.maxKmh} км/ч · Газ ×{curStats.power} · ×{currentScooter.multiplier}
-                      {curHasVesc ? ' · Веск' : ''}
-                      {curHasMotor ? ' · 2-й мотор' : ''}
-                      {curAkbSpec.bonusKmh > 0 ? ` · АКБ +${curAkbSpec.bonusKmh}` : ''}
-                    </div>
-                  );
-                })()}
-                <div className="mt-2 pt-2 border-t border-white/8 flex items-center gap-2">
-                  <HelmetIcon helmet={currentHelmet} className="w-8 h-7 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {currentHelmet.name}
-                    </div>
-                    <div className="text-[11px] text-white/55">Мотокроссовый шлем</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {save.bestRun > 0 && (
-              <div className="mb-3.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1e2631] border border-[#ffd34d]/25">
-                <Trophy className="w-3.5 h-3.5 text-[#ffd34d]" />
-                <span className="text-xs text-white/70">Рекорд трюка:</span>
-                <span className="font-mono-num text-xs font-extrabold text-[#ffd34d]">
-                  {save.bestRun.toLocaleString('ru-RU')} 🪙
-                </span>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={startGame}
-                className="w-full h-13 rounded-xl bg-[#ff6a1a] hover:bg-[#ff7b33] active:scale-[0.99] text-white font-display font-bold text-xl flex items-center justify-center gap-2 shadow-lg transition"
-              >
-                <Play className="w-5 h-5 fill-current" />
-                Старт
-              </button>
-
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={openShop}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-white/10 transition whitespace-nowrap px-2"
-                >
-                  <ShoppingBag className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Самокаты</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openPaint}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-sky-400/35 transition whitespace-nowrap px-2"
-                >
-                  <Settings2 className="w-4 h-4 shrink-0 text-sky-300" />
-                  <span className="truncate">Кастомизация</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openSettings}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-[#ff6a1a]/30 transition whitespace-nowrap px-2"
-                >
-                  <Settings className="w-4 h-4 shrink-0 text-[#ff8b4a]" />
-                  <span className="truncate">Вещи</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={openCases}
-                  className="h-11 rounded-xl bg-gradient-to-r from-[#ff6a1a]/25 to-[#ffd34d]/20 hover:from-[#ff6a1a]/35 hover:to-[#ffd34d]/30 active:scale-[0.99] text-[#ffe1a8] font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-[#ffd34d]/40 transition whitespace-nowrap"
-                >
-                  <Package className="w-4 h-4 shrink-0 text-[#ffd34d]" />
-                  Кейсы
-                </button>
-                <button
-                  type="button"
-                  onClick={openLeaderboard}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-[#ffd34d]/30 transition whitespace-nowrap"
-                >
-                  <Crown className="w-4 h-4 shrink-0 text-[#ffd34d]" />
-                  Топ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openAuth('register')}
-                  className={`h-11 px-2 rounded-xl active:scale-[0.99] font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border transition min-w-0 ${
-                    authUser
-                      ? 'bg-emerald-500/15 hover:bg-emerald-500/22 border-emerald-400/35 text-emerald-200'
-                      : 'bg-[#242e3b] hover:bg-[#2d3948] border-white/10 text-white'
-                  }`}
-                >
-                  {authUser ? (
-                    <>
-                      <User className="w-4 h-4 shrink-0 text-emerald-400" />
-                      <span className="truncate">@{authUser.username}</span>
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus className="w-4 h-4 shrink-0 text-[#ff8b4a]" />
-                      <span className="truncate">Аккаунт</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => openTransfers('send')}
-                  className="h-11 rounded-xl bg-[#242e3b] hover:bg-[#2d3948] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-[#ff6a1a]/30 transition whitespace-nowrap"
-                >
-                  <ArrowLeftRight className="w-4 h-4 shrink-0 text-[#ff8b4a]" />
-                  Переводы
-                </button>
-                <button
-                  type="button"
-                  onClick={openDonate}
-                  className="h-11 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 active:scale-[0.99] text-emerald-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 border border-emerald-400/40 transition whitespace-nowrap"
-                >
-                  <Coins className="w-4 h-4 shrink-0 text-emerald-300" />
-                  Донат
-                </button>
-              </div>
-
-              <PWAInstallButton />
-
-              <a
-                href="https://t.me/durov0113"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-10 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 active:scale-[0.99] text-sky-200 font-bold text-xs flex items-center justify-center gap-1.5 border border-sky-400/30 transition whitespace-nowrap"
-              >
-                <Send className="w-3.5 h-3.5 shrink-0 text-sky-300" />
-                Поддержка Telegram (@durov0113)
-              </a>
-            </div>
-
-            <p className="hidden sm:block mt-3.5 text-xs text-white/45">
-              W/↑ газ · S/↓ тормоз · H — клаксон · C — 1 рука · V — без рук · X — колено · Z — рулевая · P/Esc — пауза
-            </p>
-          </div>
-        </div>
-      )}
+      {/* Main Menu is now the iPhone 16 screen + parked scooter below */}
 
       {/* Shop Overlay */}
       {mode === 'shop' && (
@@ -2357,8 +3108,12 @@ export default function App() {
                 <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-tight">
                   Магазин самокатов
                 </h2>
-                <p className="text-sm text-white/65 font-mono-num mt-0.5">
-                  Баланс: 🪙 {Math.floor(save.coins).toLocaleString('ru-RU')}
+                <p className="text-sm text-white/65 font-mono-num mt-0.5 flex flex-wrap items-center gap-x-2">
+                  <span>Баланс: 🪙 {Math.floor(save.coins).toLocaleString('ru-RU')}</span>
+                  <span>·</span>
+                  <span className="text-cyan-300 font-bold">
+                    💎 {Math.floor(save.blackoff).toLocaleString('ru-RU')} blackoff
+                  </span>
                 </p>
               </div>
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
@@ -2397,11 +3152,43 @@ export default function App() {
               </div>
             </div>
 
+            {donateShopNotice && (
+              <div className="mb-3 rounded-xl bg-red-500/16 border border-red-400/40 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-[#ffb4ae] font-bold">
+                <span>{donateShopNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setDonateShopNotice('')}
+                  className="text-white/70 hover:text-white text-xs font-extrabold"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {serverDiscounts.length > 0 && (
+              <div className="mb-3 rounded-xl bg-emerald-500/14 border border-emerald-400/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-emerald-300">
+                  Акция от BLACK: действуют скидки до −
+                  {Math.max(...serverDiscounts.map((d) => d.percent))}%!
+                </span>
+                <span className="font-mono-num font-extrabold text-emerald-200 shrink-0">
+                  −{Math.max(...serverDiscounts.map((d) => d.percent))}%
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 max-h-[58dvh] overflow-y-auto pr-1 mobile-scroll">
               {SCOOTERS.map((s, idx) => {
                 const owned = save.own.includes(s.id);
                 const selected = save.cur === s.id;
-                const canAfford = save.coins >= s.price;
+                const isDonateScooter = typeof s.donatePrice === 'number' && s.donatePrice > 0;
+                const discount =
+                  !s.caseOnly && !isDonateScooter
+                    ? getScooterDiscountInfo(s.id, s.price, serverDiscounts)
+                    : { finalPrice: s.price, percent: 0, label: '' };
+                const canAfford = isDonateScooter
+                  ? save.blackoff >= (s.donatePrice ?? 0)
+                  : save.coins >= discount.finalPrice;
 
                 return (
                   <div
@@ -2409,29 +3196,64 @@ export default function App() {
                     className={`rounded-xl p-3 sm:p-4 flex flex-col items-center text-center border transition ${
                       selected
                         ? 'bg-[#202936] border-[#ff6a1a]'
-                        : 'bg-[#1b222c] border-white/8 hover:border-white/20'
+                        : isDonateScooter
+                          ? 'bg-[#17222c] border-cyan-400/30 hover:border-cyan-300/60'
+                          : 'bg-[#1b222c] border-white/8 hover:border-white/20'
                     }`}
                   >
-                    <div className="w-full h-28 sm:h-32 rounded-lg bg-[#e8edf3] flex items-center justify-center p-2 mb-3 overflow-hidden">
+                    <div className="relative w-full h-28 sm:h-32 rounded-lg bg-[#e8edf3] flex items-center justify-center p-2 mb-3 overflow-hidden">
                       <ScooterThumb
                         scooter={s}
                         paint={owned ? save.paints?.[s.id] : undefined}
                         fetchPriority={idx < 6 ? 'high' : 'auto'}
                         className="w-full h-full object-contain drop-shadow-sm"
                       />
+                      {Boolean(s.isNew) && (
+                        <span
+                          className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-white font-display font-extrabold text-[10px] shadow ${
+                            s.id === 'g4custom'
+                              ? 'bg-rose-500'
+                              : s.id === 'g5'
+                                ? 'bg-red-500'
+                                : s.id === 'xiaomi'
+                                  ? 'bg-orange-500'
+                                  : s.id === 'ec02'
+                                    ? 'bg-amber-500'
+                                    : s.id === 'thunder1'
+                                      ? 'bg-indigo-500'
+                                      : s.id === 'lx11'
+                                        ? 'bg-emerald-600'
+                                        : 'bg-sky-500'
+                          }`}
+                        >
+                          НОВИНКА
+                        </span>
+                      )}
+                      {isDonateScooter && !owned && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-cyan-500 text-[#04141d] font-display font-black text-[10px] shadow">
+                          💎 ДОНАТ
+                        </span>
+                      )}
+                      {discount.percent > 0 && !owned && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-emerald-500 text-[#04170d] font-mono-num font-black text-[10px] shadow">
+                          −{discount.percent}%
+                        </span>
+                      )}
                     </div>
 
                     <div className="font-display font-bold text-base sm:text-lg text-white leading-tight">
                       {s.name}
                     </div>
                     {(() => {
-                      const hasVesc = owned && save.vesc.includes(s.id);
+                      const activeVescId = owned
+                        ? getScooterEquippedVesc(save.scooterVescs, s.id, save.vesc.includes(s.id))
+                        : 'stock';
                       const hasMotor = owned && save.motors.includes(s.id);
                       const stats = getEffectiveScooterStats(
                         s,
-                        hasVesc,
+                        activeVescId,
                         hasMotor,
-                        owned ? save.curAkb : 'stock'
+                        owned ? getScooterEquippedAkb(save.scooterAkbs, s.id) : 'stock'
                       );
                       return (
                         <div className="text-xs text-white/65 mt-1 mb-2.5 font-mono-num">
@@ -2471,14 +3293,52 @@ export default function App() {
                         <Package className="w-3.5 h-3.5 shrink-0 text-rose-300" />
                         Только в кейсе (3%)
                       </button>
+                    ) : isDonateScooter ? (
+                      <button
+                        type="button"
+                        disabled={donateShopBusyId === s.id}
+                        onClick={() => {
+                          if (canAfford) {
+                            void handleBuyDonateScooter(s.id);
+                          } else {
+                            openDonate();
+                          }
+                        }}
+                        className={`mt-auto w-full h-10 rounded-lg font-extrabold text-xs sm:text-sm font-mono-num transition flex items-center justify-center gap-1.5 ${
+                          canAfford
+                            ? 'bg-cyan-500 hover:bg-cyan-400 text-[#04141d] shadow-md'
+                            : 'bg-cyan-500/18 hover:bg-cyan-500/28 border border-cyan-400/45 text-cyan-200'
+                        }`}
+                      >
+                        {donateShopBusyId === s.id ? (
+                          <span>Покупка...</span>
+                        ) : (
+                          <span>
+                            💎 {(s.donatePrice ?? 0).toLocaleString('ru-RU')} blackoff
+                          </span>
+                        )}
+                      </button>
                     ) : (
                       <button
                         type="button"
                         disabled={!canAfford}
                         onClick={() => handleBuyScooter(s.id)}
-                        className="mt-auto w-full h-10 rounded-lg bg-[#ff6a1a] hover:bg-[#ff7b33] disabled:opacity-40 disabled:hover:bg-[#ff6a1a] text-white font-bold text-sm font-mono-num transition"
+                        className={`mt-auto w-full h-10 rounded-lg text-white font-bold text-sm font-mono-num transition flex items-center justify-center gap-1.5 ${
+                          discount.percent > 0
+                            ? 'bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40'
+                            : 'bg-[#ff6a1a] hover:bg-[#ff7b33] disabled:opacity-40 disabled:hover:bg-[#ff6a1a]'
+                        }`}
                       >
-                        Купить {s.price.toLocaleString('ru-RU')}
+                        {discount.percent > 0 ? (
+                          <>
+                            <span className="line-through text-white/60 text-xs">
+                              {s.price.toLocaleString('ru-RU')}
+                            </span>
+                            <span>{discount.finalPrice.toLocaleString('ru-RU')}</span>
+                          </>
+                        ) : (
+                          <span>Купить {s.price.toLocaleString('ru-RU')}</span>
+                        )}
                       </button>
                     )}
                   </div>
@@ -2545,10 +3405,10 @@ export default function App() {
           <div className="w-full max-w-sm rounded-2xl bg-[#161c24]/95 border border-white/10 p-6 text-center shadow-2xl my-auto">
             <h2 className="font-display text-3xl font-black text-white mb-2">Упал!</h2>
             <p className="text-sm text-[#ff7b72] font-semibold mb-1 font-mono-num">
-              Трюк не засчитан: −{lostCoins.toLocaleString('ru-RU')} монет
+              Трюк не засчитан: −{lostCoins.toLocaleString('ru-RU')} блексов
             </p>
             <p className="text-sm text-white/75 mb-6 font-mono-num">
-              Монеты: <b className="text-white">{Math.floor(save.coins).toLocaleString('ru-RU')}</b>
+              Блексы: <b className="text-white">{Math.floor(save.coins).toLocaleString('ru-RU')}</b>
             </p>
 
             <div className="flex flex-col gap-2.5">
@@ -2619,6 +3479,7 @@ export default function App() {
           onOpenPromo={openPromo}
           totalPlayers={totalPlayers}
           coins={save.coins}
+          blackoff={save.blackoff}
           authUser={authUser}
           currentScooterId={save.cur}
           ownedScooters={save.own}
@@ -2632,12 +3493,17 @@ export default function App() {
           onRemoveCoins={handleRemoveCoins}
           onResetCoins={handleResetCoins}
           onSetCoins={handleSetCoins}
+          onAddBlackoff={handleAddBlackoff}
+          onRemoveBlackoff={handleRemoveBlackoff}
+          onResetBlackoff={handleResetBlackoff}
+          onSetBlackoff={handleSetBlackoff}
           onSetSelfVip={handleSetSelfVip}
           onAdminSelectScooter={handleAdminSelectScooter}
           onAdminUnlockAllScooters={handleAdminUnlockAllScooters}
           onFullResetSelf={handleFullResetSelf}
           onLogout={handleLogout}
           onOpenReceiveWallet={() => openTransfers('receive')}
+          onLiveFeedChanged={refreshLiveFeed}
           onClose={() => {
             setSettingsOpen(false);
             setAdminPayLink('');
@@ -2668,12 +3534,33 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => setKickNotice(null)}
+              onClick={() => {
+                setKickNotice(null);
+                if (!authUser && hasDeviceRegistered()) {
+                  setAuthInitTab('login');
+                  setAuthOpen(true);
+                }
+              }}
               className="w-full h-10 rounded-xl bg-red-500 hover:bg-red-400 text-white font-bold text-sm transition"
             >
               Понятно
             </button>
           </div>
+        </div>
+      )}
+      {antiCheatNotice && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-[110] w-[92vw] max-w-md rounded-xl bg-red-950/95 border border-red-400/50 px-4 py-2.5 text-xs font-bold text-red-100 shadow-2xl flex items-center justify-between gap-3"
+          style={{ top: 'max(14px, env(safe-area-inset-top, 14px))' }}
+        >
+          <span>🛡️ Анти-чит: {antiCheatNotice}</span>
+          <button
+            type="button"
+            onClick={() => setAntiCheatNotice('')}
+            className="text-red-200 hover:text-white font-black shrink-0"
+          >
+            ✕
+          </button>
         </div>
       )}
       {/* Scooter Case Opening Modal (300,000 coins) */}
@@ -2691,8 +3578,21 @@ export default function App() {
       {donateOpen && (
         <DonateModal
           coins={save.coins}
+          blackoff={save.blackoff}
           vip={save.vip}
           user={authUser}
+          ownedScooters={save.own}
+          busyScooterId={donateShopBusyId}
+          shopNotice={donateShopNotice}
+          onBuyBlackoffScooter={handleBuyDonateScooter}
+          onOrdersSynced={({ blackoff, vip, coins }) => {
+            setSave((prev) => ({
+              ...prev,
+              blackoff: Math.max(prev.blackoff, blackoff),
+              vip: prev.vip || vip,
+              coins: Math.max(prev.coins, coins),
+            }));
+          }}
           onOpenRegister={() => openAuth('register')}
           onClose={() => setDonateOpen(false)}
         />
@@ -2725,11 +3625,22 @@ export default function App() {
           currentSave={save}
           myRank={myRank}
           initialTab={authInitTab}
+          allowDefer={!authUser && !hasDeviceRegistered()}
           onAuthSuccess={handleAuthSuccess}
           onLogout={handleLogout}
           onDeleteAccount={handleDeleteAccount}
           onOpenLeaderboard={openLeaderboard}
-          onClose={() => setAuthOpen(false)}
+          onClose={() => {
+            if (!authUser && hasDeviceRegistered()) return;
+            if (!authUser) {
+              try {
+                sessionStorage.setItem('bs_auth_prompt_skipped', '1');
+              } catch {
+                // Ignore storage write errors
+              }
+            }
+            setAuthOpen(false);
+          }}
         />
       )}
       {/* Wealth Leaderboard Modal */}
@@ -2756,8 +3667,8 @@ export default function App() {
           currentLight={save.curLight}
           ownedUnderglows={save.underglows}
           currentUnderglow={save.curUnderglow}
-          ownedAkbs={save.akbs}
-          currentAkb={save.curAkb}
+          scooterAkbs={save.scooterAkbs}
+          scooterVescs={save.scooterVescs}
           ownedVesc={save.vesc}
           ownedMotors={save.motors}
           onSetPaint={handleSetPaint}
@@ -2765,13 +3676,269 @@ export default function App() {
           onBuyLight={handleBuyLight}
           onSelectUnderglow={handleSelectUnderglow}
           onBuyUnderglow={handleBuyUnderglow}
-          onSelectAkb={handleSelectAkb}
-          onBuyAkb={handleBuyAkb}
-          onBuyVesc={handleBuyVesc}
-          onBuySecondMotor={handleBuySecondMotor}
+          onBuyVescToInventory={handleBuyVescToInventory}
+          onBuyAkbToInventory={handleBuyAkbToInventory}
+          onCompleteDeckInstall={handleCompleteDeckInstall}
+          onDeductCoins={handleDeductTransferCoins}
+          onCompleteMotorInstall={handleCompleteMotorInstall}
           onSelectScooter={handlePickScooter}
           onClose={() => setPaintOpen(false)}
         />
+      )}
+      {/* iPhone 16 Main Menu & In-Game Overlay + Waiting Scooter & Rider */}
+      {(mode === 'menu' || phoneOpen) && (
+        <PhoneOverlay
+          isMainMenu={mode === 'menu'}
+          coins={save.coins}
+          blackoff={save.blackoff}
+          bestRun={save.bestRun}
+          vip={save.vip}
+          totalPlayers={totalPlayers}
+          onlinePlayersCount={onlinePlayersCount}
+          authUser={authUser}
+          currentScooterId={save.cur}
+          ownedScooters={save.own}
+          paints={save.paints ?? {}}
+          currentLight={save.curLight}
+          currentUnderglow={save.curUnderglow}
+          scooterAkbs={save.scooterAkbs}
+          scooterVescs={save.scooterVescs}
+          ownedVesc={save.vesc}
+          ownedMotors={save.motors}
+          ownedHelmetsCount={save.helmets.length}
+          ownedOutfitsCount={save.outfits.length}
+          ownedHelmets={save.helmets}
+          ownedOutfits={save.outfits}
+          currentHelmetId={save.curH}
+          currentOutfitId={save.curO}
+          onSelectHelmet={handleEquipHelmet}
+          onSelectOutfit={handlePickOutfit}
+          mapId={mapId}
+          timeOfDay={timeOfDay}
+          weather={weather}
+          muted={muted}
+          phoneSettings={phoneSettings}
+          onUpdatePhoneSettings={setPhoneSettings}
+          missions={missions}
+          onClaimMission={handleClaimMission}
+          onResetMissions={handleResetMissions}
+          incomingTrades={incomingTrades}
+          outgoingTrades={outgoingTrades}
+          tradePlayers={tradePlayers}
+          onRefreshTrades={() => {
+            void refreshTrades();
+          }}
+          onOpenIncomingTrade={(tr) => {
+            setTradeActionError('');
+            setActiveIncomingTradeModal(tr);
+          }}
+          onSelectScooter={handlePickScooter}
+          onSellScooterGov={handleSellScooterGov}
+          onTradeScooter={handleTradeScooter}
+          onToggleTimeOfDay={toggleTimeOfDay}
+          onSelectMap={handleSelectMap}
+          onSelectWeather={handleSelectWeather}
+          onToggleMute={toggleMute}
+          onOpenShop={openShop}
+          onOpenPaint={openPaint}
+          onOpenCases={openCases}
+          onOpenOutfits={openOutfits}
+          onOpenHelmets={openHelmets}
+          onOpenLeaderboard={openLeaderboard}
+          onOpenAuth={() => openAuth('register')}
+          onOpenDonate={openDonate}
+          onOpenTransfers={() => openTransfers('send')}
+          onOpenPromo={openPromo}
+          onOpenTutorial={openTutorial}
+          onOpenFullAdminSettings={openSettings}
+          onFullResetGame={handleFullResetGameFromPhone}
+          onAddCoins={handleBankCoins}
+          onRemoveCoins={handleRemoveCoins}
+          onResetCoins={handleResetCoins}
+          onSetCoins={handleSetCoins}
+          onAddBlackoff={handleAddBlackoff}
+          onRemoveBlackoff={handleRemoveBlackoff}
+          onResetBlackoff={handleResetBlackoff}
+          onSetBlackoff={handleSetBlackoff}
+          onSetSelfVip={handleSetSelfVip}
+          onAdminSelectScooter={handleAdminSelectScooter}
+          onAdminUnlockAllScooters={handleAdminUnlockAllScooters}
+          onLogout={handleLogout}
+          serverEvents={serverEvents}
+          serverDiscounts={serverDiscounts}
+          onRefreshLiveFeed={refreshLiveFeed}
+          onRideNow={startGame}
+          onClose={() => setPhoneOpen(false)}
+        />
+      )}
+
+      {/* Fullscreen Incoming Player-to-Player Trade Modal */}
+      {activeIncomingTradeModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-[#06090f]/95 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6 overflow-y-auto mobile-scroll"
+          style={{
+            paddingTop: 'max(16px, env(safe-area-inset-top, 16px))',
+            paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))',
+          }}
+        >
+          <div className="w-full max-w-3xl mx-auto flex-1 flex flex-col justify-between gap-4">
+            {/* Header */}
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
+                  Входящий обмен
+                </div>
+                <h2 className="font-display text-2xl sm:text-3xl font-black text-white leading-tight">
+                  @{activeIncomingTradeModal.fromUsername} предлагает обмен
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedTradeIds((prev) =>
+                    prev.includes(activeIncomingTradeModal.id)
+                      ? prev
+                      : [...prev, activeIncomingTradeModal.id]
+                  );
+                  setActiveIncomingTradeModal(null);
+                }}
+                className="h-10 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0"
+              >
+                Позже
+              </button>
+            </div>
+
+            {/* Two Fullscreen Comparison Panels */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 my-auto">
+              {/* What sender adds */}
+              <div className="rounded-3xl bg-[#111927] border border-emerald-400/35 p-4 sm:p-5 space-y-3 shadow-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-extrabold text-emerald-300">
+                    Что добавляет @{activeIncomingTradeModal.fromUsername} (ты получишь)
+                  </div>
+                  <ArrowLeftRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                </div>
+
+                {activeIncomingTradeModal.giveScooters.length === 0 &&
+                activeIncomingTradeModal.giveCoins === 0 ? (
+                  <div className="rounded-2xl bg-black/25 border border-white/10 p-4 text-sm text-white/60 text-center">
+                    Ничего не добавлено
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {activeIncomingTradeModal.giveScooters.map((scId) => {
+                      const sc = getScooter(scId as ScooterId);
+                      return (
+                        <div
+                          key={scId}
+                          className="rounded-2xl bg-black/30 border border-white/10 p-2.5 flex items-center gap-3"
+                        >
+                          <div className="w-16 h-16 rounded-xl bg-[#e8edf3] p-1 shrink-0 flex items-center justify-center">
+                            <ScooterThumb scooter={sc} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-display font-extrabold text-base text-white truncate">
+                              {sc.name}
+                            </div>
+                            <div className="text-xs text-white/65 font-mono-num">
+                              до {sc.maxKmh} км/ч · ×{sc.multiplier}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {activeIncomingTradeModal.giveCoins > 0 && (
+                      <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/35 p-3 flex items-center justify-between">
+                        <span className="text-sm font-bold text-emerald-200">Блексы тебе:</span>
+                        <span className="font-mono-num text-xl font-black text-emerald-300">
+                          +{activeIncomingTradeModal.giveCoins.toLocaleString('ru-RU')} 🪙
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* What sender wants from you */}
+              <div className="rounded-3xl bg-[#111927] border border-amber-400/35 p-4 sm:p-5 space-y-3 shadow-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-extrabold text-amber-300">
+                    Что хочет от тебя (ты отдашь)
+                  </div>
+                  <Coins className="w-4 h-4 text-amber-400 shrink-0" />
+                </div>
+
+                {activeIncomingTradeModal.wantScooters.length === 0 &&
+                activeIncomingTradeModal.wantCoins === 0 ? (
+                  <div className="rounded-2xl bg-black/25 border border-white/10 p-4 text-sm text-emerald-300 font-bold text-center">
+                    Подарок! Ничего отдавать не нужно
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {activeIncomingTradeModal.wantScooters.map((scId) => {
+                      const sc = getScooter(scId as ScooterId);
+                      return (
+                        <div
+                          key={scId}
+                          className="rounded-2xl bg-black/30 border border-white/10 p-2.5 flex items-center gap-3"
+                        >
+                          <div className="w-16 h-16 rounded-xl bg-[#e8edf3] p-1 shrink-0 flex items-center justify-center">
+                            <ScooterThumb scooter={sc} paint={save.paints?.[sc.id]} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-display font-extrabold text-base text-white truncate">
+                              {sc.name}
+                            </div>
+                            <div className="text-xs text-white/65 font-mono-num">
+                              до {sc.maxKmh} км/ч · ×{sc.multiplier}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {activeIncomingTradeModal.wantCoins > 0 && (
+                      <div className="rounded-2xl bg-amber-500/15 border border-amber-400/35 p-3 flex items-center justify-between">
+                        <span className="text-sm font-bold text-amber-200">Твои блексы:</span>
+                        <span className="font-mono-num text-xl font-black text-amber-300">
+                          -{activeIncomingTradeModal.wantCoins.toLocaleString('ru-RU')} 🪙
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer Action Buttons */}
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              {tradeActionError && (
+                <div className="rounded-xl bg-rose-500/20 border border-rose-400/40 px-4 py-2.5 text-sm font-bold text-rose-200 text-center">
+                  {tradeActionError}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={tradeActionBusy}
+                  onClick={() => void handleAcceptIncomingTrade(activeIncomingTradeModal)}
+                  className="h-14 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-white font-display font-black text-lg shadow-lg transition"
+                >
+                  {tradeActionBusy ? 'Выполняем обмен...' : 'Принять обмен'}
+                </button>
+                <button
+                  type="button"
+                  disabled={tradeActionBusy}
+                  onClick={() => void handleDeclineIncomingTrade(activeIncomingTradeModal)}
+                  className="h-14 rounded-2xl bg-rose-600/85 hover:bg-rose-500 disabled:opacity-50 text-white font-display font-bold text-lg border border-rose-400/40 transition"
+                >
+                  Отклонить
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

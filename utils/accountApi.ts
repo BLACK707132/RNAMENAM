@@ -1,6 +1,7 @@
 export interface AuthUser {
   id: string;
   username: string;
+  accountNumber?: number;
 }
 
 export interface SyncSavePayload {
@@ -14,13 +15,28 @@ export interface SyncSavePayload {
   outfits: string[];
   curO: string;
   vip?: boolean;
-  paints?: Partial<Record<string, { primary?: string; secondary?: string }>>;
+  blackoff?: number;
+  paints?: Partial<
+    Record<
+      string,
+      {
+        primary?: string;
+        secondary?: string;
+        swingarm?: string;
+        deck?: string;
+        stem?: string;
+        bars?: string;
+      }
+    >
+  >;
   lights?: string[];
   curLight?: string;
   underglows?: string[];
   curUnderglow?: string;
   akbs?: string[];
   curAkb?: string;
+  scooterAkbs?: Partial<Record<string, { owned?: string[]; cur?: string }>>;
+  scooterVescs?: Partial<Record<string, { owned?: string[]; cur?: string }>>;
   motors?: string[];
   flipped?: string[];
 }
@@ -96,7 +112,9 @@ export interface KickNotice {
 export interface AdminUserSummary {
   id: string;
   username: string;
+  accountNumber?: number;
   coins: number;
+  blackoff: number;
   vip: boolean;
   curScooter: string;
   online?: boolean;
@@ -104,6 +122,8 @@ export interface AdminUserSummary {
   kickedUntil?: number;
   kickReason?: string;
   kickedBy?: string;
+  cheatFlags?: number;
+  lastCheatReason?: string;
 }
 
 export interface LeaderboardResponse {
@@ -120,6 +140,23 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
 const TOKEN_KEY = 'bs_auth_token_v1';
 const USER_KEY = 'bs_auth_user_v1';
 const LB_CACHE_KEY = 'bs_cached_lb_v1';
+const DEVICE_UID_KEY = 'bs_device_uid_v1';
+
+export function getPersistentVisitorId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_UID_KEY);
+    if (existing && existing.length >= 6) return existing;
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 18)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const next = `dev_${rand}`;
+    localStorage.setItem(DEVICE_UID_KEY, next);
+    return next;
+  } catch {
+    return 'dev_fallback';
+  }
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -135,7 +172,11 @@ export function getStoredUser(): AuthUser | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AuthUser>;
     if (typeof parsed.id === 'string' && typeof parsed.username === 'string') {
-      return { id: parsed.id, username: parsed.username };
+      return {
+        id: parsed.id,
+        username: parsed.username,
+        ...(typeof parsed.accountNumber === 'number' ? { accountNumber: parsed.accountNumber } : {}),
+      };
     }
     return null;
   } catch {
@@ -156,6 +197,24 @@ export function clearAuthSession() {
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const REGISTERED_LOCK_KEY = 'bs_has_registered_v1';
+
+export function hasDeviceRegistered(): boolean {
+  try {
+    return localStorage.getItem(REGISTERED_LOCK_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markDeviceRegistered() {
+  try {
+    localStorage.setItem(REGISTERED_LOCK_KEY, '1');
   } catch {
     // Ignore storage errors
   }
@@ -424,26 +483,46 @@ export function buildLocalLeaderboard(
 
 export async function checkUsernameExists(
   username: string
-): Promise<{ exists: boolean; offline?: boolean }> {
+): Promise<{ exists: boolean; nextAccountNumber?: number; offline?: boolean }> {
   const cleanUser = username.trim().replace(/^@+/, '');
-  if (!USERNAME_RE.test(cleanUser)) {
-    return { exists: false };
-  }
+  const valid = USERNAME_RE.test(cleanUser);
   const lower = cleanUser.toLowerCase();
-  if (loadLocalAccounts().some((a) => a.usernameLower === lower)) {
-    return { exists: true };
-  }
+  const localAccounts = loadLocalAccounts();
   const cached = getCachedLeaderboard();
-  if (cached && cached.entries.some((e) => e.username.toLowerCase() === lower)) {
-    return { exists: true };
+  const fallbackNext = Math.max(
+    1,
+    (cached?.totalRegistered ?? 0) + 1,
+    localAccounts.length + 1
+  );
+
+  let localExists = false;
+  if (valid) {
+    if (localAccounts.some((a) => a.usernameLower === lower)) {
+      localExists = true;
+    } else if (cached && cached.entries.some((e) => e.username.toLowerCase() === lower)) {
+      localExists = true;
+    }
   }
 
   const queryPath = `/api/auth/check-username?username=${encodeURIComponent(cleanUser)}`;
   if (!isPackagedMobileOrigin()) {
     const primary = await tryJsonRequest(queryPath, undefined, 3500);
     if (primary.kind === 'json' && primary.ok) {
-      const b = primary.body as { exists?: boolean };
-      return { exists: Boolean(b?.exists) };
+      const b = primary.body as {
+        exists?: boolean;
+        nextAccountNumber?: number;
+        totalRegistered?: number;
+      };
+      const serverNext =
+        typeof b?.nextAccountNumber === 'number' && b.nextAccountNumber >= 1
+          ? Math.floor(b.nextAccountNumber)
+          : typeof b?.totalRegistered === 'number' && b.totalRegistered >= 0
+            ? Math.floor(b.totalRegistered) + 1
+            : fallbackNext;
+      return {
+        exists: localExists || Boolean(b?.exists),
+        nextAccountNumber: Math.max(1, serverNext),
+      };
     }
   }
   const sameOrigin =
@@ -451,18 +530,39 @@ export async function checkUsernameExists(
   if (sameOrigin !== FALLBACK_API_ORIGIN) {
     const fallback = await tryJsonRequest(`${FALLBACK_API_ORIGIN}${queryPath}`, undefined, 3500);
     if (fallback.kind === 'json' && fallback.ok) {
-      const b = fallback.body as { exists?: boolean };
-      return { exists: Boolean(b?.exists) };
+      const b = fallback.body as {
+        exists?: boolean;
+        nextAccountNumber?: number;
+        totalRegistered?: number;
+      };
+      const serverNext =
+        typeof b?.nextAccountNumber === 'number' && b.nextAccountNumber >= 1
+          ? Math.floor(b.nextAccountNumber)
+          : typeof b?.totalRegistered === 'number' && b.totalRegistered >= 0
+            ? Math.floor(b.totalRegistered) + 1
+            : fallbackNext;
+      return {
+        exists: localExists || Boolean(b?.exists),
+        nextAccountNumber: Math.max(1, serverNext),
+      };
     }
   }
-  return { exists: false, offline: true };
+  return { exists: localExists, nextAccountNumber: fallbackNext, offline: true };
 }
 
 export async function registerAccount(
   username: string,
   password: string,
   save: SyncSavePayload
-): Promise<ApiResult<{ token: string; user: AuthUser; save: SyncSavePayload }>> {
+): Promise<
+  ApiResult<{
+    token: string;
+    user: AuthUser;
+    save: SyncSavePayload;
+    accountNumber: number;
+    leaderboardRank: number;
+  }>
+> {
   const cleanUser = username.trim().replace(/^@+/, '');
   if (!USERNAME_RE.test(cleanUser)) {
     return {
@@ -474,36 +574,70 @@ export async function registerAccount(
     return { ok: false, error: 'Пароль должен быть от 4 до 64 символов.' };
   }
 
+  const clientId = getPersistentVisitorId();
   const out = await apiJsonFetch('/api/auth/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: cleanUser, password, save }),
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Id': clientId,
+    },
+    body: JSON.stringify({ username: cleanUser, password, save, clientId }),
   });
 
   if (out.kind === 'json') {
     if (!out.ok) {
       return { ok: false, error: extractBodyError(out.body, 'Не удалось создать аккаунт.') };
     }
-    const data = out.body as { token: string; user: AuthUser; save: SyncSavePayload };
-    saveAuthSession(data.token, data.user);
+    const raw = out.body as {
+      token: string;
+      user: AuthUser;
+      save: SyncSavePayload;
+      accountNumber?: number;
+      leaderboardRank?: number;
+    };
+    const isBlackCreator =
+      raw.user.username.toLowerCase() === 'black' ||
+      raw.user.username.toLowerCase() === 'blackda4k';
+    const accountNumber =
+      typeof raw.accountNumber === 'number'
+        ? Math.max(0, Math.floor(raw.accountNumber))
+        : isBlackCreator
+          ? 0
+          : Math.max(1, loadLocalAccounts().length + 1);
+    const enrichedUser: AuthUser = { ...raw.user, accountNumber };
+    saveAuthSession(raw.token, enrichedUser);
+    markDeviceRegistered();
     // Keep a local mirror so leaderboard & offline mode always see this account
     const locals = loadLocalAccounts();
-    const lower = data.user.username.toLowerCase();
+    const lower = enrichedUser.username.toLowerCase();
     const now = Date.now();
     const existingIdx = locals.findIndex((a) => a.usernameLower === lower);
     const rec: LocalStoredAccount = {
-      id: data.user.id,
-      username: data.user.username,
+      id: enrichedUser.id,
+      username: enrichedUser.username,
       usernameLower: lower,
       password,
-      save: data.save,
+      save: raw.save,
       createdAt: existingIdx >= 0 ? locals[existingIdx].createdAt : now,
       updatedAt: now,
     };
     if (existingIdx >= 0) locals[existingIdx] = rec;
     else locals.push(rec);
     saveLocalAccounts(locals);
-    return { ok: true, data };
+    const leaderboardRank =
+      typeof raw.leaderboardRank === 'number' && raw.leaderboardRank >= 1
+        ? Math.floor(raw.leaderboardRank)
+        : Math.max(1, accountNumber);
+    return {
+      ok: true,
+      data: {
+        token: raw.token,
+        user: enrichedUser,
+        save: raw.save,
+        accountNumber,
+        leaderboardRank,
+      },
+    };
   }
 
   // Offline / packaged mobile fallback: register locally so @юз & leaderboard always work!
@@ -535,7 +669,19 @@ export async function registerAccount(
   const token = `local_tok_${id}`;
   const user: AuthUser = { id, username: cleanUser };
   saveAuthSession(token, user);
-  return { ok: true, data: { token, user, save: localAcc.save } };
+
+  const accountNumber = Math.max(1, locals.length, (cachedLb?.totalRegistered ?? 0) + 1);
+  const sortedCoins = locals
+    .map((a) => Math.floor(a.save?.coins || 0))
+    .sort((a, b) => b - a);
+  const myCoins = Math.floor(localAcc.save.coins || 0);
+  const rankIdx = sortedCoins.findIndex((c) => c <= myCoins);
+  const leaderboardRank = Math.max(1, rankIdx >= 0 ? rankIdx + 1 : sortedCoins.length);
+
+  return {
+    ok: true,
+    data: { token, user, save: localAcc.save, accountNumber, leaderboardRank },
+  };
 }
 
 export async function loginAccount(
@@ -547,10 +693,14 @@ export async function loginAccount(
     return { ok: false, error: 'Введи юз и пароль.' };
   }
 
+  const clientId = getPersistentVisitorId();
   const out = await apiJsonFetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: cleanUser, password }),
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Id': clientId,
+    },
+    body: JSON.stringify({ username: cleanUser, password, clientId }),
   });
 
   if (out.kind === 'json') {
@@ -559,6 +709,23 @@ export async function loginAccount(
     }
     const data = out.body as { token: string; user: AuthUser; save: SyncSavePayload };
     saveAuthSession(data.token, data.user);
+    markDeviceRegistered();
+    const locals = loadLocalAccounts();
+    const lower = data.user.username.toLowerCase();
+    const now = Date.now();
+    const existingIdx = locals.findIndex((a) => a.usernameLower === lower);
+    const rec: LocalStoredAccount = {
+      id: data.user.id,
+      username: data.user.username,
+      usernameLower: lower,
+      password,
+      save: data.save,
+      createdAt: existingIdx >= 0 ? locals[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+    if (existingIdx >= 0) locals[existingIdx] = rec;
+    else locals.push(rec);
+    saveLocalAccounts(locals);
     return { ok: true, data };
   }
 
@@ -667,6 +834,7 @@ export async function fetchMe(): Promise<
     user: AuthUser;
     save: SyncSavePayload;
     coinsOverride?: number;
+    blackoffOverride?: number;
     saveOverride?: SyncSavePayload;
   }> & {
     unauthorized?: boolean;
@@ -696,7 +864,10 @@ export async function fetchMe(): Promise<
   }
 
   const out = await apiJsonFetch('/api/auth/me', {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-Client-Id': getPersistentVisitorId(),
+    },
   });
   if (out.kind === 'unreachable') {
     return { ok: false, error: 'Офлайн-режим' };
@@ -726,6 +897,7 @@ export async function fetchMe(): Promise<
     user: AuthUser;
     save: SyncSavePayload;
     coinsOverride?: number;
+    blackoffOverride?: number;
     saveOverride?: SyncSavePayload;
   };
   saveAuthSession(token, data.user);
@@ -736,7 +908,10 @@ export async function syncProfile(save: SyncSavePayload): Promise<{
   ok: boolean;
   vip?: boolean;
   coinsOverride?: number;
+  blackoffOverride?: number;
   saveOverride?: SyncSavePayload;
+  antiCheatBlocked?: boolean;
+  antiCheatMessage?: string;
   unauthorized?: boolean;
   kicked?: KickNotice;
 }> {
@@ -764,13 +939,21 @@ export async function syncProfile(save: SyncSavePayload): Promise<{
     return { ok: true, vip: Boolean(save.vip) };
   }
 
+  const clientId = getPersistentVisitorId();
+  const adminToken = getStoredAdminToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    'X-Client-Id': clientId,
+  };
+  if (adminToken && !adminToken.startsWith('local_unlocked_')) {
+    headers['x-admin-token'] = adminToken;
+  }
+
   const out = await apiJsonFetch('/api/profile/sync', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ save }),
+    headers,
+    body: JSON.stringify({ save, clientId }),
   });
   if (out.kind === 'unreachable') return { ok: false };
   if (out.status === 403 && out.body && typeof out.body === 'object' && (out.body as { kicked?: boolean }).kicked) {
@@ -795,13 +978,20 @@ export async function syncProfile(save: SyncSavePayload): Promise<{
     ok?: boolean;
     vip?: boolean;
     coinsOverride?: number;
+    blackoffOverride?: number;
     saveOverride?: SyncSavePayload;
+    antiCheatBlocked?: boolean;
+    antiCheatMessage?: string;
   };
   return {
     ok: true,
     vip: typeof data.vip === 'boolean' ? data.vip : undefined,
     coinsOverride: typeof data.coinsOverride === 'number' ? data.coinsOverride : undefined,
+    blackoffOverride:
+      typeof data.blackoffOverride === 'number' ? data.blackoffOverride : undefined,
     saveOverride: data.saveOverride,
+    antiCheatBlocked: Boolean(data.antiCheatBlocked),
+    antiCheatMessage: typeof data.antiCheatMessage === 'string' ? data.antiCheatMessage : undefined,
   };
 }
 
@@ -1534,6 +1724,7 @@ function listLocalAdminUsers(): AdminUserSummary[] {
     id: a.id,
     username: a.username,
     coins: Math.floor(a.save.coins || 0),
+    blackoff: Math.max(0, Math.floor(a.save.blackoff || 0)),
     vip: Boolean(a.save.vip),
     curScooter: a.save.cur || 'c3',
     updatedAt: a.updatedAt,
@@ -1603,6 +1794,7 @@ export async function setAdminUserVip(
       id: acc.id,
       username: acc.username,
       coins: Math.floor(acc.save.coins || 0),
+      blackoff: Math.max(0, Math.floor(acc.save.blackoff || 0)),
       vip: Boolean(acc.save.vip),
       curScooter: acc.save.cur,
       updatedAt: acc.updatedAt,
@@ -1618,7 +1810,7 @@ export async function adjustAdminUserCoins(
   const token = getStoredAdminToken();
   if (!token) return { ok: false, error: 'Нет доступа администратора.' };
   if (!isStoredBlackOwner()) {
-    return { ok: false, error: 'Только главный админ BLACK может менять монеты.' };
+    return { ok: false, error: 'Только главный админ BLACK может менять блексы.' };
   }
   if (!token.startsWith('local_unlocked_')) {
     const out = await apiJsonFetch('/api/admin/coins', {
@@ -1652,11 +1844,97 @@ export async function adjustAdminUserCoins(
       id: acc.id,
       username: acc.username,
       coins: acc.save.coins,
+      blackoff: Math.max(0, Math.floor(acc.save.blackoff || 0)),
       vip: Boolean(acc.save.vip),
       curScooter: acc.save.cur,
       updatedAt: acc.updatedAt,
     },
   };
+}
+
+export async function adjustAdminUserBlackoff(
+  username: string,
+  mode: 'add' | 'remove' | 'set',
+  amount: number
+): Promise<ApiResult<AdminUserSummary>> {
+  const token = getStoredAdminToken();
+  if (!token) return { ok: false, error: 'Нет доступа администратора.' };
+  if (!isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может выдавать blackoff.' };
+  }
+  if (!token.startsWith('local_unlocked_')) {
+    const out = await apiJsonFetch('/api/admin/blackoff', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-token': token,
+      },
+      body: JSON.stringify({ username, mode, amount }),
+    });
+    if (out.kind === 'json') {
+      if (!out.ok) {
+        return {
+          ok: false,
+          error: extractBodyError(out.body, 'Не удалось изменить баланс blackoff.'),
+        };
+      }
+      const data = out.body as { user: AdminUserSummary };
+      return { ok: true, data: data.user };
+    }
+  }
+  const clean = username.trim().replace(/^@+/, '').toLowerCase();
+  const locals = loadLocalAccounts();
+  const acc = locals.find((a) => a.usernameLower === clean);
+  if (!acc) return { ok: false, error: `Игрок @${username.replace(/^@+/, '')} не найден.` };
+  const curBal = Math.max(0, Math.floor(acc.save.blackoff || 0));
+  if (mode === 'set') acc.save.blackoff = Math.min(100_000_000, Math.max(0, Math.floor(amount)));
+  else if (mode === 'add') acc.save.blackoff = Math.min(100_000_000, curBal + Math.floor(amount));
+  else acc.save.blackoff = Math.max(0, curBal - Math.floor(amount));
+  acc.updatedAt = Date.now();
+  saveLocalAccounts(locals);
+  return {
+    ok: true,
+    data: {
+      id: acc.id,
+      username: acc.username,
+      coins: acc.save.coins,
+      blackoff: Math.max(0, Math.floor(acc.save.blackoff || 0)),
+      vip: Boolean(acc.save.vip),
+      curScooter: acc.save.cur,
+      updatedAt: acc.updatedAt,
+    },
+  };
+}
+
+export async function buyDonateScooterServer(
+  scooterId: string
+): Promise<ApiResult<{ blackoff: number; own: string[]; cur: string }>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Войди в онлайн-аккаунт, чтобы покупать донат-самокаты за blackoff.',
+    };
+  }
+  const out = await apiJsonFetch('/api/shop/buy-donate-scooter', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ scooterId }),
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return {
+      ok: false,
+      error: extractBodyError(out.body, 'Не удалось купить самокат за blackoff.'),
+    };
+  }
+  const data = out.body as { blackoff: number; own: string[]; cur: string };
+  return { ok: true, data };
 }
 
 export async function resetAdminUser(
@@ -1690,6 +1968,7 @@ export async function resetAdminUser(
   if (!acc) return { ok: false, error: `Игрок @${username.replace(/^@+/, '')} не найден.` };
   acc.save = {
     coins: 0,
+    blackoff: 0,
     bestRun: 0,
     own: ['c3'],
     cur: 'c3',
@@ -1707,6 +1986,7 @@ export async function resetAdminUser(
       id: acc.id,
       username: acc.username,
       coins: 0,
+      blackoff: 0,
       vip: false,
       curScooter: 'c3',
       updatedAt: acc.updatedAt,
@@ -1847,3 +2127,462 @@ export async function deleteMyAccount(): Promise<ApiResult<{ deleted: boolean }>
 
   return { ok: false, error: extractBodyError(out.body, 'Не удалось удалить аккаунт.') };
 }
+
+export interface P2PTradeOffer {
+  id: string;
+  fromUserId: string;
+  fromUsername: string;
+  toUserId: string;
+  toUsername: string;
+  giveScooters: string[];
+  giveCoins: number;
+  wantScooters: string[];
+  wantCoins: number;
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  createdAt: number;
+  resolvedAt?: number;
+}
+
+export interface TradePlayerSummary {
+  id: string;
+  username: string;
+  own: string[];
+  curScooter: string;
+  online: boolean;
+}
+
+export interface TradesListResponse {
+  incoming: P2PTradeOffer[];
+  outgoing: P2PTradeOffer[];
+  players: TradePlayerSummary[];
+}
+
+export async function fetchTrades(): Promise<ApiResult<TradesListResponse>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Войди в онлайн-аккаунт для обмена с игроками.' };
+  }
+  const out = await apiJsonFetch('/api/trades', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось загрузить обмены.') };
+  }
+  const data = out.body as Partial<TradesListResponse>;
+  return {
+    ok: true,
+    data: {
+      incoming: Array.isArray(data.incoming) ? data.incoming : [],
+      outgoing: Array.isArray(data.outgoing) ? data.outgoing : [],
+      players: Array.isArray(data.players) ? data.players : [],
+    },
+  };
+}
+
+export async function createTradeOffer(payload: {
+  toUsername: string;
+  giveScooters: string[];
+  giveCoins: number;
+  wantScooters: string[];
+  wantCoins: number;
+}): Promise<ApiResult<P2PTradeOffer>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Войди в онлайн-аккаунт для обмена с игроками.' };
+  }
+  const out = await apiJsonFetch('/api/trades', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось отправить обмен.') };
+  }
+  const data = out.body as { trade: P2PTradeOffer };
+  return { ok: true, data: data.trade };
+}
+
+export async function acceptTradeOffer(
+  tradeId: string
+): Promise<ApiResult<{ trade: P2PTradeOffer; saveOverride?: SyncSavePayload }>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Войди в аккаунт.' };
+  }
+  const out = await apiJsonFetch(`/api/trades/${encodeURIComponent(tradeId)}/accept`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось принять обмен.') };
+  }
+  const data = out.body as { trade: P2PTradeOffer; saveOverride?: SyncSavePayload };
+  return { ok: true, data };
+}
+
+export async function declineTradeOffer(tradeId: string): Promise<ApiResult<P2PTradeOffer>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Войди в аккаунт.' };
+  }
+  const out = await apiJsonFetch(`/api/trades/${encodeURIComponent(tradeId)}/decline`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось отклонить обмен.') };
+  }
+  const data = out.body as { trade: P2PTradeOffer };
+  return { ok: true, data: data.trade };
+}
+
+export interface ServerEventItem {
+  id: string;
+  title: string;
+  tag: string;
+  description: string;
+  author: string;
+  createdAt: number;
+}
+
+export interface ServerDiscountItem {
+  id: string;
+  target: string; // 'all' or scooterId
+  percent: number;
+  label: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface LiveFeedResponse {
+  events: ServerEventItem[];
+  discounts: ServerDiscountItem[];
+}
+
+const CACHED_EVENTS_KEY = 'bs_live_events_v1';
+const CACHED_DISCOUNTS_KEY = 'bs_live_discounts_v1';
+
+export function getCachedLiveFeed(): LiveFeedResponse {
+  try {
+    const rawEvents = localStorage.getItem(CACHED_EVENTS_KEY);
+    const rawDiscounts = localStorage.getItem(CACHED_DISCOUNTS_KEY);
+    const events = rawEvents ? (JSON.parse(rawEvents) as ServerEventItem[]) : [];
+    const discounts = rawDiscounts ? (JSON.parse(rawDiscounts) as ServerDiscountItem[]) : [];
+    return {
+      events: Array.isArray(events) ? events : [],
+      discounts: Array.isArray(discounts) ? discounts : [],
+    };
+  } catch {
+    return { events: [], discounts: [] };
+  }
+}
+
+function saveCachedLiveFeed(feed: LiveFeedResponse) {
+  try {
+    localStorage.setItem(CACHED_EVENTS_KEY, JSON.stringify(feed.events));
+    localStorage.setItem(CACHED_DISCOUNTS_KEY, JSON.stringify(feed.discounts));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getScooterDiscountInfo(
+  scooterId: string,
+  basePrice: number,
+  discounts: ServerDiscountItem[]
+): { finalPrice: number; percent: number; label: string } {
+  if (basePrice <= 0 || !Array.isArray(discounts) || discounts.length === 0) {
+    return { finalPrice: basePrice, percent: 0, label: '' };
+  }
+  let best: ServerDiscountItem | null = null;
+  for (const d of discounts) {
+    if (d.target !== scooterId && d.target !== 'all') continue;
+    if (!best || d.percent > best.percent) {
+      best = d;
+    }
+  }
+  if (!best || best.percent <= 0) {
+    return { finalPrice: basePrice, percent: 0, label: '' };
+  }
+  const finalPrice = Math.max(1, Math.round((basePrice * (100 - best.percent)) / 100));
+  return { finalPrice, percent: best.percent, label: best.label };
+}
+
+export async function fetchServerLiveFeed(): Promise<ApiResult<LiveFeedResponse>> {
+  const out = await apiJsonFetch('/api/live-feed');
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось загрузить ивенты.') };
+  }
+  const data = out.body as Partial<LiveFeedResponse>;
+  const feed: LiveFeedResponse = {
+    events: Array.isArray(data.events) ? data.events : [],
+    discounts: Array.isArray(data.discounts) ? data.discounts : [],
+  };
+  saveCachedLiveFeed(feed);
+  return { ok: true, data: feed };
+}
+
+export async function publishServerEvent(payload: {
+  title: string;
+  tag?: string;
+  description: string;
+}): Promise<ApiResult<{ event: ServerEventItem; events: ServerEventItem[] }>> {
+  const token = getStoredAdminToken();
+  if (!token || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может публиковать ивенты.' };
+  }
+  const out = await apiJsonFetch('/api/admin/events', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': token,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось опубликовать ивент.') };
+  }
+  const data = out.body as { event: ServerEventItem; events: ServerEventItem[] };
+  const current = getCachedLiveFeed();
+  saveCachedLiveFeed({
+    events: Array.isArray(data.events) ? data.events : [data.event, ...current.events],
+    discounts: current.discounts,
+  });
+  return { ok: true, data };
+}
+
+export async function deleteServerEvent(
+  eventId: string
+): Promise<ApiResult<{ deletedId: string; events: ServerEventItem[] }>> {
+  const token = getStoredAdminToken();
+  if (!token || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может удалять ивенты.' };
+  }
+  const out = await apiJsonFetch(`/api/admin/events/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE',
+    headers: { 'x-admin-token': token },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось удалить ивент.') };
+  }
+  const data = out.body as { deletedId: string; events: ServerEventItem[] };
+  const current = getCachedLiveFeed();
+  saveCachedLiveFeed({
+    events: Array.isArray(data.events)
+      ? data.events
+      : current.events.filter((e) => e.id !== eventId),
+    discounts: current.discounts,
+  });
+  return { ok: true, data };
+}
+
+export async function createServerDiscount(payload: {
+  target: string;
+  percent: number;
+  label?: string;
+}): Promise<ApiResult<{ discount: ServerDiscountItem; discounts: ServerDiscountItem[] }>> {
+  const token = getStoredAdminToken();
+  if (!token || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может включать скидки.' };
+  }
+  const out = await apiJsonFetch('/api/admin/discounts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': token,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось включить скидку.') };
+  }
+  const data = out.body as { discount: ServerDiscountItem; discounts: ServerDiscountItem[] };
+  const current = getCachedLiveFeed();
+  saveCachedLiveFeed({
+    events: current.events,
+    discounts: Array.isArray(data.discounts) ? data.discounts : [data.discount, ...current.discounts],
+  });
+  return { ok: true, data };
+}
+
+export async function deleteServerDiscount(
+  discountId: string
+): Promise<ApiResult<{ deletedId: string; discounts: ServerDiscountItem[] }>> {
+  const token = getStoredAdminToken();
+  if (!token || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может убирать скидки.' };
+  }
+  const out = await apiJsonFetch(`/api/admin/discounts/${encodeURIComponent(discountId)}`, {
+    method: 'DELETE',
+    headers: { 'x-admin-token': token },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось убрать скидку.') };
+  }
+  const data = out.body as { deletedId: string; discounts: ServerDiscountItem[] };
+  const current = getCachedLiveFeed();
+  saveCachedLiveFeed({
+    events: current.events,
+    discounts: Array.isArray(data.discounts)
+      ? data.discounts
+      : current.discounts.filter((d) => d.id !== discountId),
+  });
+  return { ok: true, data };
+}
+
+export interface DonateOrderItem {
+  id: string;
+  userId: string;
+  username: string;
+  packId: string;
+  title: string;
+  kind: 'blackoff' | 'vip' | 'coins';
+  amount: number;
+  priceUsd: number;
+  priceStars: number;
+  payMethod: 'usd' | 'stars';
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt?: number;
+  resolvedBy?: string;
+}
+
+export async function createDonateOrder(
+  packId: string,
+  payMethod: 'usd' | 'stars'
+): Promise<ApiResult<DonateOrderItem>> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Сначала войди в онлайн-аккаунт, чтобы отправить заявку.' };
+  }
+  const out = await apiJsonFetch('/api/donate/order', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ packId, payMethod }),
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось создать заявку.') };
+  }
+  const data = out.body as { order: DonateOrderItem };
+  return { ok: true, data: data.order };
+}
+
+export async function fetchMyDonateOrders(): Promise<
+  ApiResult<{
+    orders: DonateOrderItem[];
+    blackoff: number;
+    vip: boolean;
+    coins: number;
+  }>
+> {
+  const token = await resolveServerUserToken();
+  if (!token) {
+    return { ok: false, error: 'Не авторизован.' };
+  }
+  const out = await apiJsonFetch('/api/donate/my-orders', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось загрузить заявки.') };
+  }
+  const data = out.body as {
+    orders?: DonateOrderItem[];
+    blackoff?: number;
+    vip?: boolean;
+    coins?: number;
+  };
+  return {
+    ok: true,
+    data: {
+      orders: Array.isArray(data.orders) ? data.orders : [],
+      blackoff: typeof data.blackoff === 'number' ? data.blackoff : 0,
+      vip: Boolean(data.vip),
+      coins: typeof data.coins === 'number' ? data.coins : 0,
+    },
+  };
+}
+
+export async function fetchAdminDonateOrders(): Promise<ApiResult<DonateOrderItem[]>> {
+  const token = getStoredAdminToken();
+  if (!token || token.startsWith('local_unlocked_') || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только онлайн-админ BLACK.' };
+  }
+  const out = await apiJsonFetch('/api/admin/donate-orders', {
+    headers: { 'x-admin-token': token },
+  });
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось загрузить заявки.') };
+  }
+  const data = out.body as { orders?: DonateOrderItem[] };
+  return { ok: true, data: Array.isArray(data.orders) ? data.orders : [] };
+}
+
+export async function resolveAdminDonateOrder(
+  orderId: string,
+  action: 'approve' | 'reject'
+): Promise<ApiResult<{ order: DonateOrderItem }>> {
+  const token = getStoredAdminToken();
+  if (!token || token.startsWith('local_unlocked_') || !isStoredBlackOwner()) {
+    return { ok: false, error: 'Только главный админ BLACK может обрабатывать заявки.' };
+  }
+  const out = await apiJsonFetch(
+    `/api/admin/donate-orders/${encodeURIComponent(orderId)}/${action}`,
+    {
+      method: 'POST',
+      headers: { 'x-admin-token': token },
+    }
+  );
+  if (out.kind === 'unreachable') {
+    return { ok: false, error: 'Нет связи с сервером.' };
+  }
+  if (!out.ok) {
+    return { ok: false, error: extractBodyError(out.body, 'Не удалось обработать заявку.') };
+  }
+  const data = out.body as { order: DonateOrderItem };
+  return { ok: true, data };
+}
+
+
+

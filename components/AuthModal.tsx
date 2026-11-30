@@ -28,7 +28,13 @@ interface AuthModalProps {
   currentSave: SyncSavePayload;
   myRank: number | null;
   initialTab?: 'register' | 'login';
-  onAuthSuccess: (user: AuthUser, serverSave: SyncSavePayload, isNewRegistration: boolean) => void;
+  allowDefer?: boolean;
+  onAuthSuccess: (
+    user: AuthUser,
+    serverSave: SyncSavePayload,
+    isNewRegistration: boolean,
+    leaderboardRank?: number
+  ) => void;
   onLogout: () => void;
   onDeleteAccount: () => void;
   onOpenLeaderboard: () => void;
@@ -40,6 +46,7 @@ export function AuthModal({
   currentSave,
   myRank,
   initialTab = 'register',
+  allowDefer = false,
   onAuthSuccess,
   onLogout,
   onDeleteAccount,
@@ -57,6 +64,12 @@ export function AuthModal({
   const [deletingSelf, setDeletingSelf] = useState(false);
   const [usernameTaken, setUsernameTaken] = useState(false);
   const [checkingUser, setCheckingUser] = useState(false);
+  const [nextAccountNumber, setNextAccountNumber] = useState<number>(1);
+  const [registeredSummary, setRegisteredSummary] = useState<{
+    username: string;
+    accountNumber: number;
+    leaderboardRank: number;
+  } | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -66,10 +79,20 @@ export function AuthModal({
       return;
     }
     const clean = username.trim().replace(/^@+/, '');
-    if (!/^[a-zA-Z0-9а-яА-ЯёЁ_-]{3,18}$/.test(clean)) {
+    const isValid = /^[a-zA-Z0-9а-яА-ЯёЁ_-]{3,18}$/.test(clean);
+    if (!isValid) {
       setUsernameTaken(false);
       setCheckingUser(false);
-      return;
+      let activeInfo = true;
+      checkUsernameExists('').then((res) => {
+        if (!activeInfo) return;
+        if (typeof res.nextAccountNumber === 'number' && res.nextAccountNumber >= 1) {
+          setNextAccountNumber(res.nextAccountNumber);
+        }
+      });
+      return () => {
+        activeInfo = false;
+      };
     }
     let active = true;
     setCheckingUser(true);
@@ -78,21 +101,26 @@ export function AuthModal({
         if (!active) return;
         setCheckingUser(false);
         setUsernameTaken(res.exists);
+        if (typeof res.nextAccountNumber === 'number' && res.nextAccountNumber >= 1) {
+          setNextAccountNumber(res.nextAccountNumber);
+        }
       });
-    }, 260);
+    }, 240);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
   }, [tab, user, username]);
 
+  const canClose = Boolean(user || allowDefer || registeredSummary);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') onClose();
+      if (e.code === 'Escape' && canClose) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [canClose, onClose]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,8 +153,19 @@ export function AuthModal({
         setError(res.error);
         return;
       }
-      onAuthSuccess(res.data.user, res.data.save, true);
-      onClose();
+      const isBlackCreator =
+        res.data.user.username.toLowerCase() === 'black' ||
+        res.data.user.username.toLowerCase() === 'blackda4k';
+      const accNum = isBlackCreator
+        ? 0
+        : Math.max(1, res.data.accountNumber ?? nextAccountNumber);
+      const lbRank = Math.max(1, res.data.leaderboardRank ?? Math.max(1, accNum));
+      onAuthSuccess(res.data.user, res.data.save, true, lbRank);
+      setRegisteredSummary({
+        username: res.data.user.username,
+        accountNumber: accNum,
+        leaderboardRank: lbRank,
+      });
     } else {
       const res = await loginAccount(cleanUser, password);
       setLoading(false);
@@ -159,6 +198,18 @@ export function AuthModal({
     onClose();
   };
 
+  const typedLower = username.trim().replace(/^@+/, '').toLowerCase();
+  const isTypingBlack = typedLower === 'black' || typedLower === 'blackda4k';
+  const previewAccountNum = isTypingBlack ? 0 : Math.max(1, nextAccountNumber);
+  const loggedInAccNum = user
+    ? typeof user.accountNumber === 'number'
+      ? user.accountNumber
+      : user.username.toLowerCase() === 'black' ||
+          user.username.toLowerCase() === 'blackda4k'
+        ? 0
+        : null
+    : null;
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-start justify-center p-3.5 sm:p-4 bg-[#0a0d12]/82 backdrop-blur-[2px] overflow-y-auto mobile-scroll"
@@ -172,7 +223,7 @@ export function AuthModal({
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-[#ff6a1a]/15 border border-[#ff6a1a]/30 flex items-center justify-center text-[#ff8b4a] shrink-0">
-              {user ? (
+              {registeredSummary || user ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-400" />
               ) : tab === 'register' ? (
                 <UserPlus className="w-5 h-5" />
@@ -182,26 +233,93 @@ export function AuthModal({
             </div>
             <div>
               <h2 className="font-display text-xl sm:text-2xl font-black text-white leading-tight">
-                {user ? 'Мой аккаунт' : tab === 'register' ? 'Регистрация' : 'Вход в аккаунт'}
+                {registeredSummary
+                  ? 'Аккаунт создан!'
+                  : user
+                    ? 'Мой аккаунт'
+                    : tab === 'register'
+                      ? 'Регистрация'
+                      : 'Вход в аккаунт'}
               </h2>
               <p className="text-xs text-white/60 mt-0.5">
-                {user
-                  ? 'Твои монеты участвуют в Топе богатых'
-                  : 'Создай юз с паролем, чтобы попасть в Топ богатых'}
+                {registeredSummary
+                  ? 'Добро пожаловать в базу райдеров BLACK STANT'
+                  : user
+                    ? 'Твои блексы участвуют в Топе богатых'
+                    : !allowDefer
+                      ? 'Вход обязателен — аккаунт уже привязан к устройству'
+                      : 'Создай юз с паролем, чтобы попасть в Топ богатых'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Закрыть окно аккаунта"
-            className="h-9 w-9 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-white/80 transition shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {canClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть окно аккаунта"
+              className="h-9 w-9 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-white/80 transition shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
-        {user ? (
+        {registeredSummary ? (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-emerald-500/12 border border-emerald-400/35 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-white/65 font-semibold">Аккаунт</span>
+                <span className="font-display text-lg font-black text-white">
+                  @{registeredSummary.username}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                <span className="text-xs text-white/65 font-semibold">
+                  Номер твоего аккаунта в BLACK STANT
+                </span>
+                <span
+                  className={`font-mono-num text-sm font-black ${
+                    registeredSummary.accountNumber === 0 ? 'text-[#ffd34d]' : 'text-emerald-300'
+                  }`}
+                >
+                  #{registeredSummary.accountNumber}
+                  {registeredSummary.accountNumber === 0 ? ' (BLACK · Создатель)' : ''}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                <span className="text-xs text-white/65 font-semibold">Место в Топе богатых</span>
+                <span className="font-mono-num text-sm font-black text-[#ff8b4a]">
+                  #{registeredSummary.leaderboardRank}
+                </span>
+              </div>
+              <div className="text-[11px] text-white/55 pt-1 border-t border-white/10">
+                База: <span className="text-[#ffd34d] font-bold">#0 — BLACK (Создатель)</span> ·
+                Игроки: <span className="text-emerald-300 font-bold">#1, #2, #3...</span>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full h-11 rounded-xl bg-[#ff6a1a] hover:bg-[#ff7b33] text-white font-display font-bold text-base flex items-center justify-center gap-2 shadow-lg transition"
+              >
+                Поехали!
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLeaderboard();
+                }}
+                className="w-full h-10 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-white/85 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition"
+              >
+                <Trophy className="w-4 h-4 text-[#ffd34d]" />
+                Открыть Топ богатых
+              </button>
+            </div>
+          </div>
+        ) : user ? (
           <div className="space-y-4">
             <div className="rounded-xl bg-[#1e2631] border border-white/10 p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -210,13 +328,26 @@ export function AuthModal({
                   @{user.username}
                 </span>
               </div>
+              {loggedInAccNum !== null && (
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/8">
+                  <span className="text-xs text-white/55 font-semibold">Номер аккаунта</span>
+                  <span
+                    className={`font-mono-num text-sm font-black ${
+                      loggedInAccNum === 0 ? 'text-[#ffd34d]' : 'text-emerald-300'
+                    }`}
+                  >
+                    #{loggedInAccNum}
+                    {loggedInAccNum === 0 ? ' (BLACK · Создатель)' : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/8">
                 <span className="text-xs text-white/55 font-semibold">Баланс в топе</span>
                 <span className="font-mono-num text-sm font-extrabold text-[#ffd34d]">
                   🪙 {Math.floor(currentSave.coins).toLocaleString('ru-RU')}
                 </span>
               </div>
-              {myRank !== null && (
+              {myRank !== null && myRank >= 1 && (
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/8">
                   <span className="text-xs text-white/55 font-semibold">Место в топе</span>
                   <span className="font-mono-num text-sm font-extrabold text-[#ff8b4a]">
@@ -427,12 +558,30 @@ export function AuthModal({
               )}
 
               {tab === 'register' && (
-                <div className="rounded-xl bg-[#1b222c] border border-white/8 px-3.5 py-2.5 text-xs text-white/70">
-                  Твой текущий баланс{' '}
-                  <b className="text-[#ffd34d] font-mono-num">
-                    🪙 {Math.floor(currentSave.coins).toLocaleString('ru-RU')}
-                  </b>{' '}
-                  и все самокаты сохранятся на этот юз.
+                <div className="space-y-2">
+                  <div className="rounded-xl bg-[#1b222c] border border-white/8 px-3.5 py-2.5 text-xs text-white/70">
+                    Твой текущий баланс{' '}
+                    <b className="text-[#ffd34d] font-mono-num">
+                      🪙 {Math.floor(currentSave.coins).toLocaleString('ru-RU')}
+                    </b>{' '}
+                    и все самокаты сохранятся на этот юз.
+                  </div>
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3.5 py-2 text-xs text-emerald-200 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">Номер аккаунта в базе BLACK STANT</span>
+                      <span
+                        className={`font-mono-num font-black ${
+                          previewAccountNum === 0 ? 'text-[#ffd34d]' : 'text-emerald-300'
+                        }`}
+                      >
+                        #{previewAccountNum}
+                        {previewAccountNum === 0 ? ' (BLACK · Создатель)' : ''}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-white/55">
+                      База: <span className="text-[#ffd34d] font-bold">#0 — BLACK (Создатель)</span> · Игроки: #1, #2...
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -460,6 +609,16 @@ export function AuthModal({
                   </>
                 )}
               </button>
+
+              {allowDefer && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/75 hover:text-white font-semibold text-xs sm:text-sm transition"
+                >
+                  Позже (можно сделать потом)
+                </button>
+              )}
             </form>
           </>
         )}

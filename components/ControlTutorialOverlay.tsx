@@ -102,13 +102,14 @@ export function ControlTutorialOverlay({ onClose }: ControlTutorialOverlayProps)
             </p>
           </div>
 
-          {/* How to bank coins + Horn */}
+          {/* How to bank coins + Jump + Horn */}
           <div className="rounded-xl bg-[#ffd34d]/10 border border-[#ffd34d]/30 p-3 flex items-start gap-2.5">
             <Coins className="w-4 h-4 text-[#ffd34d] shrink-0 mt-0.5" />
             <p className="text-[11px] sm:text-xs text-white/85 leading-snug">
               <b>Опусти колесо на асфальт</b> до переворота на 13 часах — тогда все накопленные за
-              трюк монеты зачислятся на баланс. Клаксон: <b>H</b> на клавиатуре или кнопка{' '}
-              <b>КЛАКСОН</b> слева над тормозом.
+              трюк блексы зачислятся на баланс. <b>ПРЫЖОК</b> (<b>E</b> / кнопка слева над тормозом)
+              подбрасывает самокат в воздух для бонуса ×1.35! Клаксон: <b>H</b> или{' '}
+              <b>КЛАКСОН</b> рядом.
             </p>
           </div>
         </div>

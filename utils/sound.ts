@@ -12,253 +12,363 @@ interface MotorAcousticProfile {
   chainGain: number;
   chainHz: number;
   stockDual: boolean;
+  isMidDrive?: boolean;
 }
 
 const MOTOR_PROFILES: Record<string, MotorAcousticProfile> = {
-  // Light Commuter Hub
+  // Light Urban Hub (clean, smooth sinusoidal brushless purr)
   c3: {
-    statorType: 'triangle',
-    statorMinHz: 95,
-    statorMaxHz: 310,
-    lpMinHz: 260,
-    lpMaxHz: 850,
-    whineType: 'sine',
-    whineMinHz: 290,
-    whineMaxHz: 780,
-    statorGain: 0.32,
-    whineGain: 0.24,
-    chainGain: 0.04,
-    chainHz: 900,
+    statorType: 'sine',
+    statorMinHz: 62,
+    statorMaxHz: 215,
+    lpMinHz: 210,
+    lpMaxHz: 640,
+    whineType: 'triangle',
+    whineMinHz: 185,
+    whineMaxHz: 520,
+    statorGain: 0.36,
+    whineGain: 0.14,
+    chainGain: 0.03,
+    chainHz: 720,
+    stockDual: false,
+  },
+  xiaomi: {
+    statorType: 'sine',
+    statorMinHz: 64,
+    statorMaxHz: 222,
+    lpMinHz: 215,
+    lpMaxHz: 660,
+    whineType: 'triangle',
+    whineMinHz: 190,
+    whineMaxHz: 535,
+    statorGain: 0.35,
+    whineGain: 0.15,
+    chainGain: 0.03,
+    chainHz: 740,
     stockDual: false,
   },
   m2: {
     statorType: 'triangle',
-    statorMinHz: 88,
-    statorMaxHz: 295,
-    lpMinHz: 240,
-    lpMaxHz: 820,
+    statorMinHz: 58,
+    statorMaxHz: 205,
+    lpMinHz: 195,
+    lpMaxHz: 620,
     whineType: 'sine',
-    whineMinHz: 260,
-    whineMaxHz: 720,
-    statorGain: 0.36,
-    whineGain: 0.22,
-    chainGain: 0.05,
-    chainHz: 850,
+    whineMinHz: 170,
+    whineMaxHz: 495,
+    statorGain: 0.4,
+    whineGain: 0.16,
+    chainGain: 0.04,
+    chainHz: 680,
+    stockDual: false,
+  },
+  ec02: {
+    statorType: 'triangle',
+    statorMinHz: 55,
+    statorMaxHz: 218,
+    lpMinHz: 200,
+    lpMaxHz: 690,
+    whineType: 'sine',
+    whineMinHz: 175,
+    whineMaxHz: 540,
+    statorGain: 0.41,
+    whineGain: 0.18,
+    chainGain: 0.04,
+    chainHz: 710,
     stockDual: false,
   },
   g77: {
     statorType: 'triangle',
-    statorMinHz: 84,
-    statorMaxHz: 280,
-    lpMinHz: 250,
-    lpMaxHz: 880,
+    statorMinHz: 56,
+    statorMaxHz: 200,
+    lpMinHz: 200,
+    lpMaxHz: 660,
     whineType: 'sine',
-    whineMinHz: 250,
-    whineMaxHz: 740,
-    statorGain: 0.38,
-    whineGain: 0.25,
+    whineMinHz: 165,
+    whineMaxHz: 510,
+    statorGain: 0.42,
+    whineGain: 0.17,
     chainGain: 0.05,
-    chainHz: 820,
+    chainHz: 660,
     stockDual: false,
   },
-  // Sport BLDC Hub (Kugoo G-series, Teverun)
+  // Sport BLDC Hub (Kugoo G-series, Teverun — meaty low-mid torque rumble + FOC sing)
   g2: {
     statorType: 'sawtooth',
-    statorMinHz: 78,
-    statorMaxHz: 340,
-    lpMinHz: 280,
-    lpMaxHz: 1120,
+    statorMinHz: 54,
+    statorMaxHz: 235,
+    lpMinHz: 210,
+    lpMaxHz: 840,
     whineType: 'triangle',
-    whineMinHz: 290,
-    whineMaxHz: 960,
-    statorGain: 0.34,
-    whineGain: 0.28,
-    chainGain: 0.06,
-    chainHz: 980,
+    whineMinHz: 195,
+    whineMaxHz: 660,
+    statorGain: 0.38,
+    whineGain: 0.2,
+    chainGain: 0.05,
+    chainHz: 780,
     stockDual: false,
   },
   gm: {
     statorType: 'sawtooth',
-    statorMinHz: 82,
-    statorMaxHz: 390,
-    lpMinHz: 310,
-    lpMaxHz: 1280,
+    statorMinHz: 56,
+    statorMaxHz: 265,
+    lpMinHz: 230,
+    lpMaxHz: 940,
     whineType: 'triangle',
-    whineMinHz: 320,
-    whineMaxHz: 1120,
-    statorGain: 0.38,
-    whineGain: 0.32,
-    chainGain: 0.07,
-    chainHz: 1050,
+    whineMinHz: 210,
+    whineMaxHz: 760,
+    statorGain: 0.41,
+    whineGain: 0.23,
+    chainGain: 0.06,
+    chainHz: 860,
     stockDual: true,
   },
   g2max: {
     statorType: 'sawtooth',
-    statorMinHz: 74,
-    statorMaxHz: 365,
-    lpMinHz: 260,
-    lpMaxHz: 1180,
-    whineType: 'triangle',
-    whineMinHz: 350,
-    whineMaxHz: 1180,
-    statorGain: 0.36,
-    whineGain: 0.31,
+    statorMinHz: 52,
+    statorMaxHz: 250,
+    lpMinHz: 205,
+    lpMaxHz: 880,
+    whineType: 'sine',
+    whineMinHz: 225,
+    whineMaxHz: 790,
+    statorGain: 0.4,
+    whineGain: 0.22,
     chainGain: 0.06,
-    chainHz: 940,
+    chainHz: 790,
     stockDual: false,
   },
   f3: {
     statorType: 'sawtooth',
-    statorMinHz: 84,
-    statorMaxHz: 425,
-    lpMinHz: 320,
-    lpMaxHz: 1420,
+    statorMinHz: 58,
+    statorMaxHz: 285,
+    lpMinHz: 245,
+    lpMaxHz: 1020,
     whineType: 'sine',
-    whineMinHz: 360,
-    whineMaxHz: 1320,
-    statorGain: 0.38,
-    whineGain: 0.35,
-    chainGain: 0.07,
-    chainHz: 1100,
+    whineMinHz: 240,
+    whineMaxHz: 880,
+    statorGain: 0.4,
+    whineGain: 0.25,
+    chainGain: 0.06,
+    chainHz: 920,
     stockDual: true,
   },
   teverun: {
     statorType: 'sawtooth',
-    statorMinHz: 82,
-    statorMaxHz: 410,
-    lpMinHz: 310,
-    lpMaxHz: 1380,
+    statorMinHz: 57,
+    statorMaxHz: 280,
+    lpMinHz: 240,
+    lpMaxHz: 1000,
     whineType: 'sine',
-    whineMinHz: 380,
-    whineMaxHz: 1360,
-    statorGain: 0.36,
-    whineGain: 0.36,
-    chainGain: 0.07,
-    chainHz: 1150,
+    whineMinHz: 250,
+    whineMaxHz: 910,
+    statorGain: 0.39,
+    whineGain: 0.26,
+    chainGain: 0.06,
+    chainHz: 960,
     stockDual: true,
   },
   g2ultra: {
     statorType: 'sawtooth',
-    statorMinHz: 80,
-    statorMaxHz: 405,
-    lpMinHz: 300,
-    lpMaxHz: 1360,
+    statorMinHz: 55,
+    statorMaxHz: 275,
+    lpMinHz: 230,
+    lpMaxHz: 980,
     whineType: 'triangle',
-    whineMinHz: 330,
-    whineMaxHz: 1220,
-    statorGain: 0.38,
-    whineGain: 0.34,
+    whineMinHz: 220,
+    whineMaxHz: 830,
+    statorGain: 0.41,
+    whineGain: 0.24,
+    chainGain: 0.06,
+    chainHz: 890,
+    stockDual: true,
+  },
+  nerpa: {
+    statorType: 'sawtooth',
+    statorMinHz: 56,
+    statorMaxHz: 290,
+    lpMinHz: 235,
+    lpMaxHz: 1050,
+    whineType: 'triangle',
+    whineMinHz: 240,
+    whineMaxHz: 890,
+    statorGain: 0.42,
+    whineGain: 0.25,
+    chainGain: 0.06,
+    chainHz: 910,
+    stockDual: true,
+  },
+  g5: {
+    statorType: 'sawtooth',
+    statorMinHz: 60,
+    statorMaxHz: 332,
+    lpMinHz: 265,
+    lpMaxHz: 1180,
+    whineType: 'triangle',
+    whineMinHz: 265,
+    whineMaxHz: 1020,
+    statorGain: 0.44,
+    whineGain: 0.27,
     chainGain: 0.07,
-    chainHz: 1080,
+    chainHz: 1010,
     stockDual: true,
   },
   g2pro: {
     statorType: 'sawtooth',
-    statorMinHz: 94,
-    statorMaxHz: 495,
-    lpMinHz: 340,
-    lpMaxHz: 1620,
+    statorMinHz: 62,
+    statorMaxHz: 325,
+    lpMinHz: 260,
+    lpMaxHz: 1140,
     whineType: 'triangle',
-    whineMinHz: 410,
-    whineMaxHz: 1480,
-    statorGain: 0.4,
-    whineGain: 0.36,
-    chainGain: 0.08,
-    chainHz: 1200,
+    whineMinHz: 265,
+    whineMaxHz: 980,
+    statorGain: 0.43,
+    whineGain: 0.26,
+    chainGain: 0.07,
+    chainHz: 980,
     stockDual: false,
   },
-  // Dual High-Amp Hyper-Scooters
+  g4custom: {
+    statorType: 'sawtooth',
+    statorMinHz: 58,
+    statorMaxHz: 305,
+    lpMinHz: 240,
+    lpMaxHz: 1080,
+    whineType: 'triangle',
+    whineMinHz: 255,
+    whineMaxHz: 950,
+    statorGain: 0.42,
+    whineGain: 0.25,
+    chainGain: 0.07,
+    chainHz: 940,
+    stockDual: false,
+  },
+  // Dual High-Amp Hyper-Scooters (deep chesty twin-hub + futuristic VESC spool)
   g4max: {
     statorType: 'sawtooth',
-    statorMinHz: 68,
-    statorMaxHz: 375,
-    lpMinHz: 260,
-    lpMaxHz: 1450,
+    statorMinHz: 48,
+    statorMaxHz: 260,
+    lpMinHz: 210,
+    lpMaxHz: 1060,
     whineType: 'sine',
-    whineMinHz: 420,
-    whineMaxHz: 1640,
+    whineMinHz: 280,
+    whineMaxHz: 1080,
+    statorGain: 0.48,
+    whineGain: 0.29,
+    chainGain: 0.08,
+    chainHz: 980,
+    stockDual: true,
+  },
+  thunder1: {
+    statorType: 'sawtooth',
+    statorMinHz: 50,
+    statorMaxHz: 270,
+    lpMinHz: 220,
+    lpMaxHz: 1120,
+    whineType: 'sine',
+    whineMinHz: 265,
+    whineMaxHz: 1020,
     statorGain: 0.45,
-    whineGain: 0.4,
+    whineGain: 0.28,
+    chainGain: 0.08,
+    chainHz: 960,
+    stockDual: true,
+  },
+  lx11: {
+    statorType: 'sawtooth',
+    statorMinHz: 52,
+    statorMaxHz: 300,
+    lpMinHz: 240,
+    lpMaxHz: 1260,
+    whineType: 'triangle',
+    whineMinHz: 280,
+    whineMaxHz: 1160,
+    statorGain: 0.48,
+    whineGain: 0.30,
     chainGain: 0.09,
-    chainHz: 1180,
+    chainHz: 1050,
     stockDual: true,
   },
   thunder3: {
     statorType: 'sawtooth',
-    statorMinHz: 68,
-    statorMaxHz: 465,
-    lpMinHz: 320,
-    lpMaxHz: 2150,
+    statorMinHz: 48,
+    statorMaxHz: 315,
+    lpMinHz: 245,
+    lpMaxHz: 1480,
     whineType: 'sine',
-    whineMinHz: 520,
-    whineMaxHz: 2320,
-    statorGain: 0.48,
-    whineGain: 0.48,
-    chainGain: 0.13,
-    chainHz: 1440,
+    whineMinHz: 330,
+    whineMaxHz: 1460,
+    statorGain: 0.5,
+    whineGain: 0.34,
+    chainGain: 0.11,
+    chainHz: 1160,
     stockDual: true,
   },
-  // Mid-Drive Belt + Chain Electric Pitbikes
+  // Mid-Drive Belt + Chain Electric Pitbikes (throaty gearbox + chain bite)
   wish01: {
     statorType: 'sawtooth',
-    statorMinHz: 112,
-    statorMaxHz: 495,
-    lpMinHz: 380,
-    lpMaxHz: 1680,
-    whineType: 'sine',
-    whineMinHz: 420,
-    whineMaxHz: 1620,
-    statorGain: 0.34,
-    whineGain: 0.34,
-    chainGain: 0.24,
-    chainHz: 1460,
+    statorMinHz: 72,
+    statorMaxHz: 340,
+    lpMinHz: 280,
+    lpMaxHz: 1220,
+    whineType: 'triangle',
+    whineMinHz: 285,
+    whineMaxHz: 1040,
+    statorGain: 0.39,
+    whineGain: 0.24,
+    chainGain: 0.22,
+    chainHz: 1180,
     stockDual: false,
+    isMidDrive: true,
   },
   wish02pro: {
     statorType: 'sawtooth',
-    statorMinHz: 122,
-    statorMaxHz: 580,
-    lpMinHz: 410,
-    lpMaxHz: 1920,
-    whineType: 'sine',
-    whineMinHz: 460,
-    whineMaxHz: 1880,
-    statorGain: 0.36,
-    whineGain: 0.38,
-    chainGain: 0.28,
-    chainHz: 1620,
+    statorMinHz: 78,
+    statorMaxHz: 390,
+    lpMinHz: 310,
+    lpMaxHz: 1420,
+    whineType: 'triangle',
+    whineMinHz: 320,
+    whineMaxHz: 1220,
+    statorGain: 0.41,
+    whineGain: 0.27,
+    chainGain: 0.26,
+    chainHz: 1340,
     stockDual: false,
+    isMidDrive: true,
   },
   surron: {
     statorType: 'sawtooth',
-    statorMinHz: 136,
-    statorMaxHz: 660,
-    lpMinHz: 460,
-    lpMaxHz: 2240,
-    whineType: 'sine',
-    whineMinHz: 540,
-    whineMaxHz: 2280,
-    statorGain: 0.36,
-    whineGain: 0.42,
-    chainGain: 0.32,
-    chainHz: 1840,
+    statorMinHz: 84,
+    statorMaxHz: 435,
+    lpMinHz: 340,
+    lpMaxHz: 1620,
+    whineType: 'triangle',
+    whineMinHz: 365,
+    whineMaxHz: 1480,
+    statorGain: 0.42,
+    whineGain: 0.3,
+    chainGain: 0.3,
+    chainHz: 1520,
     stockDual: false,
+    isMidDrive: true,
   },
   // 80 HP Liquid-Cooled PMSM Race Cross
   starkvarg: {
     statorType: 'sawtooth',
-    statorMinHz: 74,
-    statorMaxHz: 485,
-    lpMinHz: 340,
-    lpMaxHz: 2180,
+    statorMinHz: 52,
+    statorMaxHz: 345,
+    lpMinHz: 270,
+    lpMaxHz: 1580,
     whineType: 'sine',
-    whineMinHz: 620,
-    whineMaxHz: 2720,
-    statorGain: 0.44,
-    whineGain: 0.48,
-    chainGain: 0.3,
-    chainHz: 2040,
+    whineMinHz: 410,
+    whineMaxHz: 1760,
+    statorGain: 0.47,
+    whineGain: 0.34,
+    chainGain: 0.28,
+    chainHz: 1680,
     stockDual: false,
+    isMidDrive: true,
   },
 };
 
@@ -288,6 +398,7 @@ class SoundEngine {
   private subOsc: OscillatorNode | null = null;
   private subGainNode: GainNode | null = null;
   private whineOsc: OscillatorNode | null = null;
+  private whineLp: BiquadFilterNode | null = null;
   private whineGainNode: GainNode | null = null;
   private focOsc: OscillatorNode | null = null;
   private focGainNode: GainNode | null = null;
@@ -724,23 +835,28 @@ class SoundEngine {
       statorGainNode.connect(drive);
       statorOsc.start();
 
-      // Low-end stator torque body (0.5x fundamental)
+      // Low-end stator torque body (0.5x fundamental sine warmth)
       const subOsc = ctx.createOscillator();
-      subOsc.type = 'triangle';
+      subOsc.type = 'sine';
       const subGainNode = ctx.createGain();
       subOsc.connect(subGainNode);
       subGainNode.connect(drive);
       subOsc.start();
 
-      // Primary BLDC controller whine
+      // Primary BLDC controller tone smoothed through a warm lowpass filter (removes harsh buzz)
       const whineOsc = ctx.createOscillator();
       whineOsc.type = profile.whineType;
+      const whineLp = ctx.createBiquadFilter();
+      whineLp.type = 'lowpass';
+      whineLp.Q.setValueAtTime(1.4, ctx.currentTime);
+      whineLp.frequency.setValueAtTime(950, ctx.currentTime);
       const whineGainNode = ctx.createGain();
-      whineOsc.connect(whineGainNode);
+      whineOsc.connect(whineLp);
+      whineLp.connect(whineGainNode);
       whineGainNode.connect(master);
       whineOsc.start();
 
-      // High-amp FOC / Dualtron inverter harmonic sweep (scales steeply with RPM)
+      // High-amp FOC / VESC inverter harmonic sweep
       const focOsc = ctx.createOscillator();
       focOsc.type = 'sine';
       const focGainNode = ctx.createGain();
@@ -750,10 +866,10 @@ class SoundEngine {
 
       // Secondary hub motor oscillator (detuned twin-stator growl & beat pulse)
       const dualOsc = ctx.createOscillator();
-      dualOsc.type = 'sawtooth';
+      dualOsc.type = 'triangle';
       const dualLp = ctx.createBiquadFilter();
       dualLp.type = 'lowpass';
-      dualLp.Q.setValueAtTime(1.7, ctx.currentTime);
+      dualLp.Q.setValueAtTime(1.9, ctx.currentTime);
       const dualGainNode = ctx.createGain();
       dualOsc.connect(dualLp);
       dualLp.connect(dualGainNode);
@@ -770,7 +886,7 @@ class SoundEngine {
         chainNoise.loop = true;
         chainBp = ctx.createBiquadFilter();
         chainBp.type = 'bandpass';
-        chainBp.Q.setValueAtTime(2.2, ctx.currentTime);
+        chainBp.Q.setValueAtTime(2.6, ctx.currentTime);
         chainGainNode = ctx.createGain();
         chainNoise.connect(chainBp);
         chainBp.connect(chainGainNode);
@@ -786,6 +902,7 @@ class SoundEngine {
       this.subOsc = subOsc;
       this.subGainNode = subGainNode;
       this.whineOsc = whineOsc;
+      this.whineLp = whineLp;
       this.whineGainNode = whineGainNode;
       this.focOsc = focOsc;
       this.focGainNode = focGainNode;
@@ -804,7 +921,7 @@ class SoundEngine {
 
   /**
    * Smoothly drives continuous BLDC / PMSM / belt-chain motor audio for the current frame.
-   * When 2nd motor is equipped, activates the Dualtron Thunder 3 dual-hub acoustic layer.
+   * When 2nd motor is equipped, activates the dual-hub acoustic layer.
    * Safe to call every rAF frame (zero node allocations).
    */
   public updateMotor(params: {
@@ -852,68 +969,74 @@ class SoundEngine {
       );
       const burnoutRev = Math.min(1, Math.max(0, params.burnout));
       const surge = Math.max(0, Math.min(1.5, params.launchSurge ?? 0));
-      // Extra wheel-spin / RPM wind-up when throttle is held so the motor noticeably spins harder
-      const throttleSlipSpin = params.throttleOn ? 0.14 + 0.16 * speedNorm + surge * 0.22 : 0;
+      const throttleSlipSpin = params.throttleOn ? 0.16 + 0.18 * speedNorm + surge * 0.24 : 0;
       const rawRpm = Math.max(speedNorm + throttleSlipSpin * 0.45, burnoutRev * 0.96, surge * 0.48);
-      const rpmNorm = Math.min(1.42, Math.pow(Math.max(0.001, rawRpm), 0.84));
+      const rpmNorm = Math.min(1.42, Math.pow(Math.max(0.001, rawRpm), 0.82));
 
       const loadBoost = params.throttleOn
-        ? 1.05 + surge * 0.3 + speedNorm * 0.12
+        ? 1.08 + surge * 0.32 + speedNorm * 0.14
         : params.brakeOn
-          ? 0.44
-          : 0.24;
-      const vescPitch = params.hasVesc ? 1.16 : 1.0;
+          ? 0.48
+          : 0.22;
+      const vescPitch = params.hasVesc ? 1.14 : 1.0;
 
-      // Blend base scooter tone with signature Dualtron Thunder 3 dual-hub pitch & punch when 2nd motor is equipped
-      const statorMin = dualMod ? baseP.statorMinHz * 0.55 + t3.statorMinHz * 0.45 : baseP.statorMinHz;
+      const statorMin = dualMod ? baseP.statorMinHz * 0.58 + t3.statorMinHz * 0.42 : baseP.statorMinHz;
       const statorMax = dualMod
-        ? Math.max(baseP.statorMaxHz, t3.statorMaxHz) * 1.14
-        : baseP.statorMaxHz * 1.08;
+        ? Math.max(baseP.statorMaxHz, t3.statorMaxHz) * 1.12
+        : baseP.statorMaxHz * 1.06;
       const lpMin = dualMod ? t3.lpMinHz : baseP.lpMinHz;
-      const lpMax = dualMod ? Math.max(baseP.lpMaxHz, t3.lpMaxHz) * 1.15 : baseP.lpMaxHz * 1.12;
+      const lpMax = dualMod ? Math.max(baseP.lpMaxHz, t3.lpMaxHz) * 1.12 : baseP.lpMaxHz * 1.08;
       const whineMin = dualMod ? t3.whineMinHz : baseP.whineMinHz;
-      const whineMax = dualMod ? Math.max(baseP.whineMaxHz, t3.whineMaxHz) * 1.16 : baseP.whineMaxHz * 1.12;
+      const whineMax = dualMod ? Math.max(baseP.whineMaxHz, t3.whineMaxHz) * 1.12 : baseP.whineMaxHz * 1.08;
 
       const statorHz =
         (statorMin + (statorMax - statorMin) * rpmNorm) *
-        (params.throttleOn ? 1.06 + surge * 0.12 : 0.96);
-      const lpHz = lpMin + (lpMax - lpMin) * Math.min(1.3, rpmNorm * 1.08 + surge * 0.18);
+        (params.throttleOn ? 1.07 + surge * 0.13 : params.brakeOn ? 0.92 : 0.96);
+      const lpHz = lpMin + (lpMax - lpMin) * Math.min(1.3, rpmNorm * 1.06 + surge * 0.2);
       const whineHz =
         (whineMin + (whineMax - whineMin) * rpmNorm) *
         vescPitch *
-        (1 + surge * 0.08);
+        (params.brakeOn ? 0.86 : 1 + surge * 0.08);
 
-      // Dualtron Thunder 3 dual-hub beat frequency (~1.019x offset stator) + high-amp FOC carrier sweep
       const dualFreq = isThunder
-        ? statorHz * 1.019 + 4.5 + (params.hasVesc ? 16 * rpmNorm : 0)
+        ? statorHz * 1.016 + 3.8 + (params.hasVesc ? 12 * rpmNorm : 0)
         : params.hasVesc
-          ? statorHz * 1.5
-          : statorHz * 1.015;
-      const focFreq = isThunder
-        ? whineHz * 1.498 + 80 * rpmNorm
-        : whineHz * 1.42;
+          ? statorHz * 1.498
+          : statorHz * 1.012;
+      const focFreq = baseP.isMidDrive
+        ? whineHz * 1.334 + 55 * rpmNorm
+        : isThunder
+          ? whineHz * 1.498 + 60 * rpmNorm
+          : whineHz * 1.38;
 
-      this.statorOsc!.frequency.setTargetAtTime(Math.max(40, statorHz), now, 0.022);
-      this.statorLp!.frequency.setTargetAtTime(Math.max(140, lpHz), now, 0.028);
-      this.subOsc!.frequency.setTargetAtTime(Math.max(32, statorHz * 0.5), now, 0.025);
-      this.whineOsc!.frequency.setTargetAtTime(Math.max(90, whineHz), now, 0.022);
-      this.focOsc!.frequency.setTargetAtTime(Math.max(140, focFreq), now, 0.025);
-      this.dualOsc!.frequency.setTargetAtTime(Math.max(45, dualFreq), now, 0.022);
+      this.statorOsc!.frequency.setTargetAtTime(Math.max(36, statorHz), now, 0.022);
+      this.statorLp!.frequency.setTargetAtTime(Math.max(120, lpHz), now, 0.028);
+      this.subOsc!.frequency.setTargetAtTime(Math.max(28, statorHz * 0.5), now, 0.025);
+      this.whineOsc!.frequency.setTargetAtTime(Math.max(85, whineHz), now, 0.022);
+      if (this.whineLp) {
+        this.whineLp.frequency.setTargetAtTime(
+          Math.max(260, whineHz * (baseP.isMidDrive ? 2.4 : 1.95)),
+          now,
+          0.03
+        );
+      }
+      this.focOsc!.frequency.setTargetAtTime(Math.max(120, focFreq), now, 0.025);
+      this.dualOsc!.frequency.setTargetAtTime(Math.max(40, dualFreq), now, 0.022);
       if (this.dualLp) {
-        this.dualLp.frequency.setTargetAtTime(Math.max(180, lpHz * 1.18), now, 0.028);
+        this.dualLp.frequency.setTargetAtTime(Math.max(160, lpHz * 1.12), now, 0.028);
       }
 
       const throttlePresence = params.throttleOn
-        ? 0.66 + 0.42 * Math.min(1.2, rpmNorm) + surge * 0.24
+        ? 0.68 + 0.42 * Math.min(1.2, rpmNorm) + surge * 0.24
         : params.brakeOn
-          ? 0.28 + 0.26 * speedNorm
-          : 0.16 + 0.22 * speedNorm;
-      const masterLevel = Math.min(0.135, (isThunder ? 0.086 : 0.076) * throttlePresence);
+          ? 0.3 + 0.26 * speedNorm
+          : 0.14 + 0.2 * speedNorm;
+      const masterLevel = Math.min(0.14, (isThunder ? 0.088 : 0.078) * throttlePresence);
 
       const statorGain = (dualMod ? Math.max(baseP.statorGain, t3.statorGain) : baseP.statorGain) * loadBoost;
       this.statorGainNode!.gain.setTargetAtTime(statorGain, now, 0.028);
       this.subGainNode!.gain.setTargetAtTime(
-        (isThunder ? 0.24 : 0.15) * (params.throttleOn ? 1.05 + surge * 0.22 : 0.35),
+        (isThunder || baseP.isMidDrive ? 0.28 : 0.19) * (params.throttleOn ? 1.1 + surge * 0.22 : 0.38),
         now,
         0.028
       );
@@ -921,25 +1044,24 @@ class SoundEngine {
       const baseWhineGain = dualMod ? Math.max(baseP.whineGain, t3.whineGain) : baseP.whineGain;
       this.whineGainNode!.gain.setTargetAtTime(
         baseWhineGain *
-          (params.throttleOn ? 0.85 + 0.45 * Math.min(1.2, rpmNorm) + surge * 0.18 : params.brakeOn ? 0.65 : 0.35) *
-          (params.hasVesc ? 1.18 : 1.0),
+          (params.throttleOn ? 0.82 + 0.42 * Math.min(1.2, rpmNorm) + surge * 0.16 : params.brakeOn ? 0.72 : 0.32) *
+          (params.hasVesc ? 1.15 : 1.0),
         now,
         0.028
       );
 
-      // Crisp FOC / Dualtron Thunder 3 high-RPM inverter sing
       this.focGainNode!.gain.setTargetAtTime(
-        (isThunder ? 0.18 : params.hasVesc ? 0.11 : 0.05) *
-          (0.25 + 0.85 * Math.min(1.2, rpmNorm)) *
-          (params.throttleOn ? 1.05 + surge * 0.2 : 0.3),
+        (isThunder ? 0.12 : params.hasVesc ? 0.085 : 0.04) *
+          (0.25 + 0.8 * Math.min(1.2, rpmNorm)) *
+          (params.throttleOn ? 1.0 + surge * 0.18 : params.brakeOn ? 0.55 : 0.24),
         now,
         0.028
       );
 
       const dualActive = baseP.stockDual || params.hasSecondMotor || params.hasVesc;
       const dualAmt = dualActive
-        ? (isThunder ? 0.42 : params.hasVesc ? 0.2 : 0.24) *
-          (params.throttleOn ? 1.02 + surge * 0.22 : 0.36)
+        ? (isThunder ? 0.38 : params.hasVesc ? 0.22 : 0.25) *
+          (params.throttleOn ? 1.05 + surge * 0.2 : 0.34)
         : 0;
       this.dualGainNode!.gain.setTargetAtTime(dualAmt, now, 0.028);
 
@@ -947,12 +1069,12 @@ class SoundEngine {
         const chainFreqBase = dualMod ? Math.max(baseP.chainHz, t3.chainHz) : baseP.chainHz;
         const chainGainBase = dualMod ? Math.max(baseP.chainGain, t3.chainGain * 1.15) : baseP.chainGain;
         this.chainBp.frequency.setTargetAtTime(
-          chainFreqBase * (0.62 + 0.72 * rpmNorm),
+          chainFreqBase * (0.58 + 0.78 * rpmNorm),
           now,
           0.03
         );
         this.chainGainNode.gain.setTargetAtTime(
-          chainGainBase * (0.22 + 0.88 * Math.min(1.25, rpmNorm)) * (params.throttleOn ? 1.05 + surge * 0.25 : 0.42),
+          chainGainBase * (0.24 + 0.9 * Math.min(1.25, rpmNorm)) * (params.throttleOn ? 1.08 + surge * 0.26 : 0.4),
           now,
           0.03
         );
@@ -1046,6 +1168,119 @@ class SoundEngine {
           // Ignore already stopped oscillators
         }
       }, 55);
+    } catch {
+      // Ignore WebAudio errors
+    }
+  }
+
+  public playBoltTurn() {
+    if (this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(540, now);
+      osc.frequency.exponentialRampToValueAtTime(860, now + 0.055);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    } catch {
+      // Ignore WebAudio errors
+    }
+  }
+
+  public playPlugSnap() {
+    if (this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.075);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    } catch {
+      // Ignore WebAudio errors
+    }
+  }
+
+  public playElectricShock() {
+    if (this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      for (let i = 0; i < 4; i++) {
+        const t = now + i * 0.055;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(135 + (i % 2) * 95, t);
+        osc.frequency.linearRampToValueAtTime(420 + i * 80, t + 0.045);
+        gain.gain.setValueAtTime(0.13, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.052);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.055);
+      }
+    } catch {
+      // Ignore WebAudio errors
+    }
+  }
+
+  public playJump() {
+    if (this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(155, now);
+      osc.frequency.exponentialRampToValueAtTime(430, now + 0.16);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    } catch {
+      // Ignore WebAudio errors
+    }
+  }
+
+  public playJumpLand() {
+    if (this.muted) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
     } catch {
       // Ignore WebAudio errors
     }
