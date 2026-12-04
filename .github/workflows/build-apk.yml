@@ -1,0 +1,50 @@
+name: Build Signed APK for RuStore
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Build Web & Capacitor Android
+        working-directory: ./Новая папка (4)
+        run: |
+          npm install
+          npm run build
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap add android || true
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Generate Keystore & Sign APK
+        working-directory: ./Новая папка (4)
+        run: |
+          keytool -genkey -v -keystore my-release-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias my-key -storepass 123456 -keypass 123456 -dname "CN=Developer, OU=Dev, O=Game, L=Tashkent, S=Tashkent, C=UZ"
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks my-release-key.jks --ks-pass pass:123456 --key-pass pass:123456 --out ScooterGame-signed.apk app-aligned.apk
+
+      - name: Upload Signed APK and Keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: RuStore-Release-Files
+          path: |
+            Новая папка (4)/ScooterGame-signed.apk
+            Новая папка (4)/my-release-key.jks
